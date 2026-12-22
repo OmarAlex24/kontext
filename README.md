@@ -16,6 +16,14 @@ curl -fsSL https://raw.githubusercontent.com/OmarAlex24/kontext/main/install.sh 
 
 It downloads the binary for your machine (static on Linux, so it runs in any container), checks it against the release's `SHA256SUMS`, and puts it in the first folder on your `PATH`, in `PATH` order, that you can write (`~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, or another one under your home), else in `~/.local/bin`; `$KONTEXT_INSTALL_DIR` picks the folder. It edits no shell file: when `kontext` on your `PATH` is not the binary it just installed (there is none yet, or an older one comes first), the commands it prints use the full path, and one line says why. Its last line is the next command: run it as printed. `KONTEXT_VERSION=v0.2.0` picks a release. You need `git`; Rust and Node are not needed.
 
+Once per machine, for every repo:
+
+```sh
+kontext install --global
+```
+
+The hooks, the permission, the skills and the agent files go in `~/.claude`, and no repo needs files of its own: a clone is known by its git remote (the `[[repos]]` of the project), and in a repo that belongs to no project the hooks do nothing. To update kontext, run the installer and this line again. Skip it to keep kontext inside each repo's `.claude/` instead.
+
 Then, in your code repo:
 
 ```sh
@@ -129,6 +137,7 @@ kontext verify
 | `kontext hook session-start` | Called by Claude Code when a session starts. Never fails and doesn't advance cursors |
 | `kontext install [--dry-run] [--force] [--role <role>] [--local] [--worktree-role <role>]` | In a code repo: `.kontext.toml`, the start hook and the `Bash(kontext:*)` permission in `.claude/settings.json` (with `--local`, in `.claude/settings.local.json`), the skills `kontext`, `kontext-orchestrate`, `kontext-show`, `kontext-migrate` and `kontext-pm` in `.claude/skills/`, the agent files (phase 3, and the `.pm/` reader), and the repo in `[[repos]]` of `project.toml`. `--worktree-role` sets `worktree_role` in `.kontext.toml`. Shows the diff before writing |
 | `kontext install --link-only [--role <role>] [--worktree-role <role>] [--dry-run]` | Only `.kontext.toml`, in the current checkout: nothing under `.claude/`, no skills, no agent files, no `[[repos]]` change. In a linked git worktree it marks it as the PM's (see "Working in git worktrees") |
+| `kontext install --global [--dry-run] [--force]` | Once per machine: the hooks, the permission, the skills and the agent files in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), for every repo. Doesn't need a project. It prints which files change, not their content, and which git remotes each project is known by. The capture's hooks run on every message, so they are only added if some project has the capture on (run it again after turning it on). From then on `kontext install` (and `setup`, `join`) in a repo only writes `.kontext.toml` and `[[repos]]`, and removes what an earlier install left there: kontext's entries in `settings.local.json`, and the skills and agent files that git does not track and nobody changed. `--local` still puts everything in the repo |
 | `kontext install --skills-only [--global] [--dry-run]` | Only the skills, in the repo's `.claude/skills/` or, with `--global`, in `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/`). Not the agent files. Doesn't need a project |
 
 All of them accept `--json` (the ones that write print the new entry; the views print their data), `--actor`, `--role` and `--model` (in `install`, `--role` is the `default_role` of `.kontext.toml`).
@@ -182,7 +191,7 @@ kontext show D-f99
 - `pointer`: three lines with how many questions (and, once the role has a cursor, new items) there are and what to run.
 - `off`: nothing; the skill remains.
 
-Hook errors are logged to `<kontext-home>/.kontext/hooks.log`; the hook always exits with 0.
+Hook errors are logged to `<kontext-home>/.kontext/hooks.log`; the hook always exits with 0. A session outside every project's repos gets nothing, also when only one project is registered: the hooks may be the user's own (`kontext install --global`) and run everywhere.
 
 With `[capture] enabled = true` in `project.toml` (off by default), `kontext install` also adds `UserPromptSubmit` → `<kontext path> hook user-prompt-submit`, `Stop` → `<kontext path> hook stop` and `SessionEnd` → `<kontext path> hook session-end` (one `SessionEnd` entry, shared with the distill: it does both jobs, each only if it is on). They write your messages into `.pm/dumps/` (see "The PM's memory of your ideas") and print nothing, so nothing goes into the conversation. Turning the setting off later does not remove them, as with the distill's hooks: each run checks it and does nothing.
 
@@ -573,7 +582,7 @@ PRs come from `gh pr list --repo <owner/repo> --state merged --search "merged:>=
 
 - **This binary**: its real path. In a cargo build directory (`target/debug`, `target/release`) it is a note, and a problem if a hook runs it.
 - **`kontext` on `PATH`**: agents run `kontext` by name, hooks by absolute path. A problem if there is none, or if it is a different file from the one the hooks run.
-- **Config and project**: `projects.toml`, the writer, which project the current folder resolves to and how (`--project`, `KONTEXT_PROJECT`, `.kontext.toml`, the main checkout's `.kontext.toml` from a linked worktree, a tracked one, or the only one), and the role sessions here start with, and from where. In a linked worktree not marked as the PM's whose role comes out `pm` (not from `KONTEXT_ROLE`), that line is a note: every worktree session starts as the PM; the fix is `kontext install --link-only` in the PM's worktree, then `kontext install --worktree-role agent` in the main checkout. Without a project, the project checks are skipped and it exits with 1.
+- **Config and project**: `projects.toml`, the writer, which project the current folder resolves to and how (`--project`, `KONTEXT_PROJECT`, `.kontext.toml`, the main checkout's `.kontext.toml` from a linked worktree, a tracked one, the git remote in some project's `[[repos]]`, or the only one), and the role sessions here start with, and from where. In a linked worktree not marked as the PM's whose role comes out `pm` (not from `KONTEXT_ROLE`), that line is a note: every worktree session starts as the PM; the fix is `kontext install --link-only` in the PM's worktree, then `kontext install --worktree-role agent` in the main checkout. Without a project, the project checks are skipped and it exits with 1.
 - **kontext-home**: it exists and is a git repo, `project.toml` parses, the ledger and this writer's file, the remote, the chains (as `kontext verify`), and own entries not committed or not pushed (a note: `kontext sync`).
 - **Hooks**: every `kontext hook <event>` in the repo's `.claude/settings.json` and `settings.local.json` and in your user's settings (in a linked worktree, also the main checkout's `settings.local.json`), with the file it is in and the binary's full path: it must exist, be executable and be the same file everywhere. A problem without a `SessionStart` hook or without the `Bash(kontext:*)` permission. Notes: kontext's hooks in both settings files of a checkout (a copy that differs runs as well); in a linked worktree, or in a main checkout that has linked worktrees, hooks only in the main checkout's `settings.json` when git does not track it (worktree sessions read `settings.json` from their own folder; the fix is `kontext install --local` there).
 - **Capture**: `[capture] enabled = true` without its hooks is a problem; its hooks with the capture off, a note. It says whether this checkout captures and why (a main checkout; a worktree marked as the PM's; `worktrees = true`; another role), with a note for an unmarked worktree, and prints the `.pm/` path in use (`.pm/ here: …`). It says how many conversations are named (`kontext capture here`) and, inside Claude Code, whether this one is; a note when the capture is on, this checkout captures as `pm`, some are named and this one is not.

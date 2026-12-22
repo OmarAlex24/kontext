@@ -749,7 +749,8 @@ pub struct Resolved {
 
 /// Which project to use: `--project`, then `$KONTEXT_PROJECT`, then the nearest
 /// `.kontext.toml` going up (in a linked git worktree without one, the main
-/// checkout's: [`find_repo_link`]), and if only one is registered, that one.
+/// checkout's: [`find_repo_link`]), then the project that has this repo's git
+/// remote in `[[repos]]`, and if only one is registered, that one.
 pub fn resolve_project(flag: Option<&str>) -> Result<Resolved> {
     resolve_project_in(flag, &std::env::current_dir()?)
 }
@@ -773,8 +774,36 @@ pub enum ProjectSource {
     Env,
     /// The `.kontext.toml` at this path, and whose it is.
     Link(PathBuf, LinkKind),
+    /// This git remote, in the `[[repos]]` of one registered project.
+    Remote(String),
     /// The only project registered.
     OnlyOne,
+}
+
+/// The remote of the git checkout `dir` is in, and the registered projects
+/// that have it in `[[repos]]` (a project that can't be read is skipped).
+/// `None` outside git, without an `origin`, or if no project has it. So a
+/// clone needs no `.kontext.toml` on a machine that has the project.
+fn projects_of_remote(dir: &Path, machine: &Machine) -> Option<(String, Vec<String>)> {
+    use crate::repos::remote_key;
+    let remote = remote_key(&crate::git::remote_url(dir)?);
+    let same = |r: &str| remote_key(r) == remote;
+    let names: Vec<String> = machine
+        .projects
+        .keys()
+        .filter(|name| {
+            machine
+                .project_home(name)
+                .and_then(|home| Project::load(&home))
+                .is_ok_and(|p| {
+                    p.repos
+                        .iter()
+                        .any(|r| r.remote.as_deref().is_some_and(same))
+                })
+        })
+        .cloned()
+        .collect();
+    (!names.is_empty()).then_some((remote, names))
 }
 
 /// The name of the project to use and where it came from, in the order of
@@ -793,6 +822,16 @@ pub fn choose_project(
         (n, ProjectSource::Env)
     } else if let Some(f) = find_repo_link(dir)? {
         (f.link.project, ProjectSource::Link(f.path, f.kind))
+    } else if let Some((remote, mut names)) = projects_of_remote(dir, machine) {
+        if names.len() > 1 {
+            bail!(
+                "{remote} is in [[repos]] of several projects ({}). Choose one with --project \
+                 <name>, the KONTEXT_PROJECT variable, or a .kontext.toml with project = \
+                 \"<name>\" in the repo",
+                names.join(", ")
+            );
+        }
+        (names.remove(0), ProjectSource::Remote(remote))
     } else if machine.projects.len() == 1 {
         (
             machine.projects.keys().next().unwrap().clone(),
@@ -821,8 +860,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         path.file_name().unwrap().to_string_lossy(),
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    fs::File::open(&tmp)?.sync_all()?;
+    let mut f = fs::File::create(&tmp)?;
+    // A file that is there keeps its mode: a private one stays private.
+    if let Ok(m) = fs::metadata(path) {
+        f.set_permissions(m.permissions())?;
+    }
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()?;
     fs::rename(&tmp, path)?;
     Ok(())
 }

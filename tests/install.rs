@@ -653,7 +653,8 @@ fn removes_retired_agents_and_keeps_the_ones_changed_by_hand() {
 
     let out = run(&[]);
     assert!(
-        out.contains(&format!("Removed {}", released.display())),
+        out.lines()
+            .any(|l| l.starts_with("Removed ") && l.ends_with("/.claude/agents/kontext-scout.md")),
         "{out}"
     );
     assert!(out.contains(kept), "{out}");
@@ -930,6 +931,4 @@ fn skills_only_global_needs_no_project() {
     assert!(!home.join(".claude/agents").exists());
     let out = run(&["install", "--skills-only", "--global"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("already up to date"));
-    // --global without --skills-only is not accepted.
-    assert!(!run(&["install", "--global"]).status.success());
 }

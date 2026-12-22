@@ -159,4 +159,5 @@ if [ -n "$join" ]; then
     "$dir/kontext" join "$join" || exit $?
     exit 0
 fi
+say "for every repo of this machine: \`$kx install --global\` (again after each update)"
 say "next: in your code repo, run \`$kx setup\` (or have your agent run it: it says if it needs you)"
