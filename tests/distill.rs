@@ -557,7 +557,7 @@ fn updates_replace_what_the_user_said_and_views_show_only_the_current() {
     assert!(said.contains("[proposal] Cerrar el mes el día 12"), "{out}");
     // El valor viejo solo sale como reemplazado, después del nuevo.
     assert_eq!(out.matches("El corte es el día 12").count(), 1, "{out}");
-    assert!(out.contains("## Pending proposals (0)"), "{out}");
+    assert!(!out.contains("## Pending proposals"), "{out}");
     // The history stays: recall and show say what replaced it.
     let none = p.dir.path().join("sin-transcripciones/*.jsonl");
     let rec = p.kontext_env_ok(
@@ -632,7 +632,7 @@ fn an_unsigned_user_rule_is_in_force_and_the_replaced_one_is_not() {
         )),
         "{out}"
     );
-    assert!(out.contains("It applies now, even when unsigned"), "{out}");
+    assert!(out.contains("In force even unsigned"), "{out}");
     assert!(!out.contains("unsigned)]"), "{out}");
 
     let none = p.dir.path().join("sin-transcripciones/*.jsonl");

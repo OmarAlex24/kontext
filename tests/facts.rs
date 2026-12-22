@@ -82,6 +82,11 @@ fn fingerprint_staleness_and_views() {
     // The pm sees no facts, not even the stale ones.
     let pm = p.kontext_in_ok(&repo, &[], &["resume", "--as", "pm", "--peek"]);
     assert!(!pm.contains(&id), "{pm}");
+    // The alert is the coordinator's; another role finds it in `standup`.
+    for (role, sees) in [("coordinator", true), ("implementer", false)] {
+        let out = p.kontext_in_ok(&repo, &[], &["resume", "--as", role, "--peek"]);
+        assert_eq!(out.contains(&alert), sees, "{role}: {out}");
+    }
     // The brief json gives the freshness of each fact it lists: none.
     let bj = json(&p.kontext_in_ok(&repo, &[], &["--json", "brief", "payments", "--peek"]));
     assert_eq!(bj["facts"].as_array().unwrap().len(), 0);

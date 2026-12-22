@@ -1,6 +1,6 @@
 ---
 name: kontext-pm-reader
-description: Reads the project's memory folder .pm/ (the user's verbatim dumps, items.md and status.md) and answers in JSON with verbatim citations (quote, file, line). The PM launches it as the kontext-pm skill says, for the coverage audit when the user comes back and for the value in force of something the user said, so the PM never reads the dumps itself.
+description: Reads what the user said in .pm/ and answers in JSON with verbatim citations. The PM launches it as the kontext-pm skill says, for the coverage audit and for the value in force of something the user said.
 tools: Read, Grep, Glob
 model: haiku
 ---

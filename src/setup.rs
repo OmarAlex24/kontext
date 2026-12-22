@@ -695,7 +695,7 @@ pub(crate) fn install_step(out: &mut Outcome, name: &str, a: &Args) -> Result<()
         "install",
         "done",
         format!(
-            "wrote {} file{} in {} (.kontext.toml, hooks, skills, agent files)",
+            "updated {} file{} in {} (.kontext.toml, hooks, skills, agent files)",
             written.len(),
             if written.len() == 1 { "" } else { "s" },
             repo.display()

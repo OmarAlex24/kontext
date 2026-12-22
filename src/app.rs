@@ -120,6 +120,7 @@ pub fn resume(
         entries: st.entries.len(),
         writer: env_writer(),
         distill: crate::distill::active(project),
+        has_cursor: !store.cursor(role)?.is_empty(),
     };
     Ok(Rendered {
         view: Resume {
@@ -149,15 +150,15 @@ pub fn pointer(store: &mut Store, project: &Project, role: &str) -> Result<Strin
         .into_iter()
         .filter(|q| views::question_is_for(&st, q, role))
         .count();
-    let updates = if new.len() == 1 {
-        "1 update".to_string()
+    let questions = views::plural(questions, "question", "questions");
+    // Without a cursor everything is new: the count would say nothing.
+    let waiting = if store.cursor(role)?.is_empty() {
+        questions
     } else {
-        format!("{} updates", new.len())
-    };
-    let questions = if questions == 1 {
-        "1 question".to_string()
-    } else {
-        format!("{questions} questions")
+        format!(
+            "{} and {questions}",
+            views::plural(new.len(), "update", "updates")
+        )
     };
     let write = if crate::distill::active(project) {
         format!(". {}", views::DISTILL_HINT)
@@ -165,11 +166,10 @@ pub fn pointer(store: &mut Store, project: &Project, role: &str) -> Result<Strin
         "; the `kontext` skill explains what else to check and how to write.".into()
     };
     Ok(format!(
-        "Project {} in kontext: there are {updates} and {questions} for you ({role}).\n\
+        "Project {} in kontext: {waiting} for you ({role}).\n\
          Run `kontext resume --as {role}` to see the charter, the decisions in force, what the \
          user said and what's new{write}\n\
-         What the user said applies even if unsigned (the signature is for the charter); what \
-         was superseded no longer applies. {}\n",
+         What the user said applies even if unsigned; what was superseded no longer applies. {}\n",
         project.name,
         views::invoke_hint(env_writer().as_deref())
     ))

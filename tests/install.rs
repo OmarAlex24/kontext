@@ -120,13 +120,20 @@ fn dry_run_writes_nothing_then_install_is_idempotent() {
         "{skill}"
     );
     assert!(skill.lines().count() <= 80);
-    // The rules that keep the conversation the human talks to small (DESIGN §9.6).
+    // What a benchmark or the code backs (DESIGN §9.6, §12).
     for rule in [
-        "every later request re-reads it",
+        "Every later request re-reads",
         "send bulk reading and long shell work",
-        "Trim long output before it enters",
-        "good moment to compact",
-        "once per closed phase",
+        "applies even when unsigned",
+        "the decision wins and you raise it with `kontext ask`",
+        "still needs an owner's signature",
+        "values no longer apply",
+        "Do not repeat them with `propose` or `log`",
+        "only covers a command that starts with `kontext`",
+        "No pipes",
+        "Your identity goes in the arguments",
+        "Exit 3 (stale context)",
+        "never close its items for them",
     ] {
         assert!(skill.contains(rule), "kontext skill: missing {rule:?}");
     }
@@ -146,27 +153,26 @@ fn dry_run_writes_nothing_then_install_is_idempotent() {
         assert!(front.contains(trigger), "{trigger}: {front}");
     }
     for needed in [
-        "| **XXL** (greenfield)",
+        "the user approves the plan and its cost",
         "kontext plan",
         "--after",
-        "delegate_task",
-        "Workflow",
-        "kontext-implementer",
-        "kontext done <T> --run",
-        "--since <mark>",
-        "kontext ask --to pm",
-        "Shall I start?",
-        "stale context",
-        "every later request re-reads",
-        "Do not do bulk reading or long shell work there",
-        "ask for a short hand-back",
-        "about five lines at most",
-        "**Check the plan before the signature.**",
         "`kontext-plan-checker`",
-        "**Hand off, if another chat runs the plan.**",
+        "`kontext feature add` again with `--why`",
+        "kontext scope summary",
+        "kontext scope sign --hash <hash> --approved-by <owner>",
+        "Never work around a signature",
         "`kontext handoff`",
-        "never from a summary of this one",
-        "before it has tasks, `kontext feature add` again with `--why`",
+        "with no summary of this chat",
+        "next --epic <x> --claim",
+        "kontext assign <T> --to agent:<x>-impl-1",
+        "kontext ask --to pm",
+        "never the user",
+        "`[dispatch] max_sandboxes`",
+        "It can take 20 minutes",
+        "--since <mark>",
+        "stale context",
+        "re-read by every later request",
+        "hand-backs of about five lines",
     ] {
         assert!(orq.contains(needed), "missing {needed:?}");
     }
@@ -368,31 +374,16 @@ fn installs_agent_files_and_keeps_edited_ones() {
         String::from_utf8_lossy(&out.stderr)
     );
     let agents = r.join(".claude/agents");
-    for name in [
-        "kontext-coordinator",
-        "kontext-implementer",
-        "kontext-tester",
-        "kontext-scout",
-    ] {
-        let text = fs::read_to_string(agents.join(format!("{name}.md"))).unwrap();
-        assert!(
-            text.starts_with(&format!("---\nname: {name}\ndescription: ")),
-            "{text}"
-        );
-        let front = text.split("---").nth(1).unwrap();
-        assert!(!front.contains("model:"), "{name}: {front}");
-        assert!(text.contains("<!-- No `model` key"), "{name}");
-        assert!(
-            text.lines().count() <= 60,
-            "{name}: {} lines",
-            text.lines().count()
-        );
-        assert!(text.contains("kontext "), "{name}");
-    }
-    let scout = fs::read_to_string(agents.join("kontext-scout.md")).unwrap();
-    assert!(scout.contains("tools: Read, Grep, Glob, Bash\n"), "{scout}");
-    // The reader of `.pm/` is the one agent with a fixed model (the reader
-    // benchmark chose it), and it only reads.
+    // The coordinator takes the model of whoever launches it.
+    let coord = fs::read_to_string(agents.join("kontext-coordinator.md")).unwrap();
+    assert!(
+        coord.starts_with("---\nname: kontext-coordinator\ndescription: "),
+        "{coord}"
+    );
+    assert!(!coord.split("---").nth(1).unwrap().contains("model:"));
+    assert!(coord.contains("<!-- No `model` key"), "{coord}");
+    // The reader of `.pm/` has a fixed model (the reader benchmark chose it),
+    // and it only reads.
     let reader = fs::read_to_string(agents.join("kontext-pm-reader.md")).unwrap();
     assert!(
         reader.starts_with("---\nname: kontext-pm-reader\ndescription: "),
@@ -432,35 +423,24 @@ fn installs_agent_files_and_keeps_edited_ones() {
         assert!(checker.contains(needed), "checker: missing {needed:?}");
     }
     assert!(checker.lines().count() <= 60);
-    let coord = fs::read_to_string(agents.join("kontext-coordinator.md")).unwrap();
-    assert!(coord.contains("next --epic <name> --claim"), "{coord}");
-    assert!(
-        coord.contains("kontext --actor agent:impl-1 --role implementer"),
-        "{coord}"
-    );
-    assert!(coord.contains("kontext ask \"…\" --to pm"), "{coord}");
-    // Small conversations (DESIGN §9.6): the coordinator does no bulk reading
-    // and asks its workers for a short hand-back; the workers give one.
-    for rule in [
-        "Keep your conversation small",
-        "every later request re-reads",
-        "Bulk reading and long shell work",
-        "hand back about five lines at most",
+    for needed in [
+        "--role implementer next --epic <name> --claim",
+        "kontext ask \"…\" --to pm",
+        "the user never asked",
+        "Do not work around it",
+        "kontext done <T> --run \"<test>\" --since <mark>",
+        "Every later request re-reads",
+        "ask workers for about five lines",
     ] {
-        assert!(coord.contains(rule), "coordinator: missing {rule:?}");
+        assert!(coord.contains(needed), "coordinator: missing {needed:?}");
     }
     // A small task is not fanned out (DESIGN §12.1): the same three reasons
-    // for a team in the coordinator, the pm skill and the orchestrate skill.
+    // for more agents in the coordinator and the orchestrate skill.
     let skills = r.join(".claude/skills");
     let pm = fs::read_to_string(skills.join("kontext-pm/SKILL.md")).unwrap();
     let orq = fs::read_to_string(skills.join("kontext-orchestrate/SKILL.md")).unwrap();
-    for (who, text) in [
-        ("coordinator", &coord),
-        ("kontext-pm", &pm),
-        ("kontext-orchestrate", &orq),
-    ] {
+    for (who, text) in [("coordinator", &coord), ("kontext-orchestrate", &orq)] {
         for rule in [
-            "never by file count",
             "really run",
             "bulk reading that would fill",
             "independent check of a risky change",
@@ -468,66 +448,39 @@ fn installs_agent_files_and_keeps_edited_ones() {
             assert!(text.contains(rule), "{who}: missing {rule:?}");
         }
     }
-    assert!(coord.contains("do it yourself"), "{coord}");
-    assert!(
-        pm.contains("goes to one worker, with no coordinator"),
-        "{pm}"
-    );
-    assert!(orq.contains("| **S–M** | One agent"), "{orq}");
     // The small task is assigned by the pm, so its questions reach the pm.
-    for (who, text) in [("kontext-pm", &pm), ("kontext-orchestrate", &orq)] {
-        assert!(
-            text.contains("kontext assign <T> --to agent:<x>-impl-1"),
-            "{who}: {text}"
-        );
+    for needed in [
+        "goes to one worker, with no coordinator",
+        "however many files it touches",
+        "kontext assign <T> --to agent:<x>-impl-1",
+        "comes to you (`kontext inbox --as pm`)",
+    ] {
+        assert!(pm.contains(needed), "kontext-pm: missing {needed:?}");
     }
-    assert!(
-        pm.contains("comes to you (`kontext inbox --as pm`)"),
-        "{pm}"
-    );
-    assert!(pm.contains("one coordinator per epic"), "{pm}");
-    for name in ["kontext-implementer", "kontext-tester", "kontext-scout"] {
-        let text = fs::read_to_string(agents.join(format!("{name}.md"))).unwrap();
-        for rule in ["Hand back about five lines at most", "re-reads"] {
-            assert!(text.contains(rule), "{name}: missing {rule:?}");
-        }
-    }
-    for name in ["kontext-implementer", "kontext-tester"] {
-        let text = fs::read_to_string(agents.join(format!("{name}.md"))).unwrap();
-        assert!(
-            text.contains("Put the detail in kontext"),
-            "{name}: missing the detail rule"
-        );
-    }
-    let skill = fs::read_to_string(r.join(".claude/skills/kontext/SKILL.md")).unwrap();
-    assert!(
-        skill.contains("kontext epic add") && skill.contains("kontext-coordinator"),
-        "{skill}"
-    );
 
     // Idempotente.
     let out = install(&p, &r, &[]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to change"));
 
     // An edited file is kept and a warning is shown; --force replaces it.
-    let edited = agents.join("kontext-implementer.md");
+    let edited = agents.join("kontext-plan-checker.md");
     fs::write(&edited, "my version\n").unwrap();
-    fs::remove_file(agents.join("kontext-tester.md")).unwrap();
+    fs::remove_file(agents.join("kontext-coordinator.md")).unwrap();
     let out = install(&p, &r, &[]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Kept") && stdout.contains("kontext-implementer.md"),
+        stdout.contains("Kept") && stdout.contains("kontext-plan-checker.md"),
         "{stdout}"
     );
     assert!(stdout.contains("changed by hand"), "{stdout}");
     assert_eq!(fs::read_to_string(&edited).unwrap(), "my version\n");
-    assert!(agents.join("kontext-tester.md").exists());
+    assert!(agents.join("kontext-coordinator.md").exists());
     let out = install(&p, &r, &["--force"]);
     assert!(out.status.success());
     assert!(
         fs::read_to_string(&edited)
             .unwrap()
-            .starts_with("---\nname: kontext-implementer")
+            .starts_with("---\nname: kontext-plan-checker")
     );
     let out = install(&p, &r, &[]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to change"));
@@ -572,7 +525,7 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
     let r = repo(&p);
     let agents = r.join(".claude/agents");
     let coordinator = agents.join("kontext-coordinator.md");
-    let implementer = agents.join("kontext-implementer.md");
+    let checker = agents.join("kontext-plan-checker.md");
     let current = |name: &str| {
         kontext::install::AGENTS
             .iter()
@@ -583,7 +536,7 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
     assert_ne!(OLD_COORDINATOR, current("kontext-coordinator.md"));
     assert!(install(&p, &r, &[]).status.success());
     fs::write(&coordinator, OLD_COORDINATOR).unwrap();
-    fs::write(&implementer, "my version\n").unwrap();
+    fs::write(&checker, "my version\n").unwrap();
     let skill = r.join(".claude/skills/kontext/SKILL.md");
     fs::write(&skill, "my skill\n").unwrap();
 
@@ -595,7 +548,7 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
         "{found:#?}"
     );
     assert!(
-        has("agent files changed by hand: .claude/agents/kontext-implementer.md")
+        has("agent files changed by hand: .claude/agents/kontext-plan-checker.md")
             && has("`kontext install --force` replaces them"),
         "{found:#?}"
     );
@@ -613,7 +566,7 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
     assert_eq!(kept.len(), 2, "{stdout}");
     assert!(
         kept.iter()
-            .any(|k| k.contains("kontext-implementer.md: it was changed by hand")),
+            .any(|k| k.contains("kontext-plan-checker.md: it was changed by hand")),
         "{stdout}"
     );
     assert!(
@@ -631,7 +584,7 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
         fs::read_to_string(&coordinator).unwrap(),
         current("kontext-coordinator.md")
     );
-    assert_eq!(fs::read_to_string(&implementer).unwrap(), "my version\n");
+    assert_eq!(fs::read_to_string(&checker).unwrap(), "my version\n");
     assert_eq!(
         fs::read_to_string(&skill).unwrap(),
         "my skill\n",
@@ -645,14 +598,109 @@ fn replaces_agent_files_from_older_versions_and_keeps_hand_edits() {
 
     assert!(install(&p, &r, &["--force"]).status.success());
     assert_eq!(
-        fs::read_to_string(&implementer).unwrap(),
-        current("kontext-implementer.md")
+        fs::read_to_string(&checker).unwrap(),
+        current("kontext-plan-checker.md")
     );
     let found = doctor(&p, &r);
     assert!(
         found.iter().any(|f| f.contains("agent files current")),
         "{found:#?}"
     );
+}
+
+/// `kontext-scout` as 0.4.0 installed it: one of the retired agents.
+const OLD_SCOUT: &str = include_str!("fixtures/agents/kontext-scout-0.4.0.md");
+
+/// A copy of a retired agent is removed when it is a released version, and
+/// kept with a note, also with `--force`, when it was changed by hand.
+/// `--dry-run` and `doctor` say the same, and a second run changes nothing.
+#[test]
+fn removes_retired_agents_and_keeps_the_ones_changed_by_hand() {
+    let p = Project::new();
+    let r = repo(&p);
+    assert!(install(&p, &r, &[]).status.success());
+    let agents = r.join(".claude/agents");
+    for name in kontext::install::RETIRED_AGENTS {
+        assert!(!agents.join(name).exists(), "{name}");
+    }
+    let released = agents.join("kontext-scout.md");
+    let edited = agents.join("kontext-tester.md");
+    fs::write(&released, OLD_SCOUT).unwrap();
+    fs::write(&edited, "my tester\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = install(&p, &r, args);
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let kept = "kontext-tester.md: kontext no longer installs this agent, and this copy was \
+                changed by hand";
+    let by_hand = "agent files kontext no longer installs, changed by hand: \
+                   .claude/agents/kontext-tester.md";
+
+    let found = doctor(&p, &r);
+    assert!(
+        found.iter().any(|f| f
+            .contains("from an older kontext version: .claude/agents/kontext-scout.md")
+            && f.contains("`kontext install` updates them")),
+        "{found:#?}"
+    );
+    assert!(found.iter().any(|f| f.contains(by_hand)), "{found:#?}");
+
+    let out = run(&["--dry-run"]);
+    assert!(out.contains("kontext-scout.md: removed"), "{out}");
+    assert!(out.contains(kept), "{out}");
+    assert!(released.exists() && edited.exists());
+
+    let out = run(&[]);
+    assert!(
+        out.contains(&format!("Removed {}", released.display())),
+        "{out}"
+    );
+    assert!(out.contains(kept), "{out}");
+    assert!(!released.exists());
+
+    for args in [&[][..], &["--force"]] {
+        let out = run(args);
+        assert!(out.contains("nothing to change"), "{out}");
+        assert!(out.contains(kept), "{out}");
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "my tester\n");
+    }
+    let found = doctor(&p, &r);
+    assert!(
+        found.iter().any(|f| f.contains("agent files current")),
+        "{found:#?}"
+    );
+    assert!(found.iter().any(|f| f.contains(by_hand)), "{found:#?}");
+}
+
+/// Every session lists the descriptions: they stay short. And nothing sends
+/// an agent to a retired one: DESIGN and the README only say they are.
+#[test]
+fn descriptions_are_short_and_name_no_retired_agent() {
+    use kontext::install::{AGENTS, RETIRED_AGENTS, SKILLS};
+    let retired: Vec<&str> = RETIRED_AGENTS
+        .iter()
+        .map(|n| n.trim_end_matches(".md"))
+        .collect();
+    for (name, text) in SKILLS.iter().chain(AGENTS) {
+        let line = text.lines().nth(2).unwrap();
+        let description = line.strip_prefix("description: ").expect(name);
+        let n = description.chars().count();
+        assert!((80..=260).contains(&n), "{name}: {n} characters");
+        // A plain YAML value: `: ` or ` #` inside would break the file.
+        assert!(!description.contains(": ") && !description.contains(" #"));
+        for old in &retired {
+            assert!(!text.contains(old), "{name} names {old}");
+        }
+    }
+    for (doc, text) in [
+        ("README.md", include_str!("../README.md")),
+        ("DESIGN.md", include_str!("../DESIGN.md")),
+    ] {
+        for l in text.lines().filter(|l| !l.contains("retired")) {
+            assert!(!retired.iter().any(|old| l.contains(old)), "{doc}: {l}");
+        }
+    }
 }
 
 const OLD_SKILL: &str = include_str!("fixtures/skills/kontext-53cb2c1.md");
@@ -745,7 +793,7 @@ fn skill_versions_list_has_every_template() {
 /// file, and the 716e888 coordinator is one of the older versions.
 #[test]
 fn agent_versions_list_has_every_template() {
-    use kontext::install::{AGENTS, agent_versions, is_released_agent};
+    use kontext::install::{AGENTS, RETIRED_AGENTS, agent_versions, is_released_agent};
     for (name, text) in AGENTS {
         assert!(
             is_released_agent(name, text),
@@ -757,7 +805,10 @@ fn agent_versions_list_has_every_template() {
     let mut lines = 0;
     for (file, hash) in agent_versions() {
         lines += 1;
-        assert!(AGENTS.iter().any(|(n, _)| *n == file), "{file}");
+        assert!(
+            AGENTS.iter().any(|(n, _)| *n == file) || RETIRED_AGENTS.contains(&file),
+            "{file}"
+        );
         assert!(
             hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
             "{hash}"
@@ -765,8 +816,9 @@ fn agent_versions_list_has_every_template() {
     }
     assert!(lines >= 13, "{lines}");
     assert!(is_released_agent("kontext-coordinator.md", OLD_COORDINATOR));
+    assert!(is_released_agent("kontext-scout.md", OLD_SCOUT));
     assert!(!is_released_agent(
-        "kontext-implementer.md",
+        "kontext-plan-checker.md",
         OLD_COORDINATOR
     ));
     assert!(!is_released_agent(

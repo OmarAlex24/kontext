@@ -1,4 +1,5 @@
-# sha256 of every released version of each file in templates/agents/,
+# sha256 of every released version of each file in templates/agents/, the
+# retired ones included (`kontext install` removes a copy that matches),
 # exactly as `kontext install` wrote it (the template bytes, verbatim).
 # `kontext install` replaces an agent file whose content matches one of
 # these without --force; anything else was changed by hand and is kept.
@@ -23,3 +24,6 @@ f5c9223904d31508623825da965bffb3d05027324180bb92619367b25c3e8c61  kontext-pm-rea
 2cce04ae180e308ada68d5ef98d9bf77044b62db0c41798f8a73fcc0831dcf51  kontext-pm-reader.md
 b68a1441d1055f62e5493ac99b1b25036839a1bb2e679839bbf814dcf3ba7d1e  kontext-plan-checker.md
 25be9f4eb736416adf861c8118ccff92ebf60579820f70971e15d4ef40b7497b  kontext-plan-checker.md
+2070dbfe18fef06795ac80da1bb9a5d16fb7a5b66f738f04102496263d459948  kontext-coordinator.md
+50819a3865323ce6b134f35d999a89038e170ebabcc838df822d26f33d3f4b1d  kontext-plan-checker.md
+9271e70867ec58ce78b25c055df7e2a8749a88c64cdc408e275ad959f87979fb  kontext-pm-reader.md

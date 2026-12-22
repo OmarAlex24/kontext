@@ -37,7 +37,9 @@
 //!   signature (the `kontext-orchestrate` skill). One that matches, byte for
 //!   byte, an earlier released version of its template ([`AGENT_VERSIONS`])
 //!   is replaced. One with any other content was changed by hand: it is kept
-//!   and a warning is shown; `--force` replaces it.
+//!   and a warning is shown; `--force` replaces it. A copy of a retired agent
+//!   ([`RETIRED_AGENTS`]) is removed, by the same check; one changed by hand is
+//!   kept with a note.
 //! - The `Bash(kontext:*)` permission in `permissions.allow` of the same
 //!   settings file as the hooks, if it is missing.
 //! - The repo in `[[repos]]` of `project.toml`, if it is missing: named after
@@ -95,18 +97,6 @@ pub const AGENTS: &[(&str, &str)] = &[
         include_str!("../templates/agents/kontext-coordinator.md"),
     ),
     (
-        "kontext-implementer.md",
-        include_str!("../templates/agents/kontext-implementer.md"),
-    ),
-    (
-        "kontext-tester.md",
-        include_str!("../templates/agents/kontext-tester.md"),
-    ),
-    (
-        "kontext-scout.md",
-        include_str!("../templates/agents/kontext-scout.md"),
-    ),
-    (
         "kontext-pm-reader.md",
         include_str!("../templates/agents/kontext-pm-reader.md"),
     ),
@@ -116,8 +106,17 @@ pub const AGENTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The sha256 of every released version of each agent file, the current one
-/// included: `<sha256>  <file>` per line, `#` for comments. Append-only.
+/// Agent files that earlier versions installed and this one removes: a worker's
+/// contract is the output of `kontext next` (DESIGN §12).
+pub const RETIRED_AGENTS: &[&str] = &[
+    "kontext-implementer.md",
+    "kontext-tester.md",
+    "kontext-scout.md",
+];
+
+/// The sha256 of every released version of each agent file, the current ones
+/// and the retired ones included: `<sha256>  <file>` per line, `#` for
+/// comments. Append-only.
 pub const AGENT_VERSIONS: &str = include_str!("../templates/agent-versions.txt");
 
 /// The `(file, sha256)` pairs of [`AGENT_VERSIONS`].
@@ -177,7 +176,7 @@ fn skill_changes(skills: &Path, force: bool) -> Result<(Vec<Change>, Vec<PathBuf
             _ => changes.push(Change {
                 path,
                 before,
-                after: text.to_string(),
+                after: Some(text.to_string()),
             }),
         }
     }
@@ -491,12 +490,13 @@ pub fn unified_diff(path: &str, before: &str, after: &str) -> String {
 pub struct Change {
     pub path: PathBuf,
     pub before: Option<String>,
-    pub after: String,
+    /// `None`: the file is removed.
+    pub after: Option<String>,
 }
 
 impl Change {
     pub fn changed(&self) -> bool {
-        self.before.as_deref() != Some(self.after.as_str())
+        self.before != self.after
     }
 }
 
@@ -506,6 +506,9 @@ pub struct Plan {
     /// Skills and agent files that were changed by hand (they match no
     /// released version) and are kept.
     pub kept: Vec<PathBuf>,
+    /// Copies of [`RETIRED_AGENTS`] that were changed by hand: kept, also with
+    /// `force` (there is nothing to replace them with).
+    pub retired: Vec<PathBuf>,
     /// What to tell the user besides the diffs (where the hooks stay).
     pub notes: Vec<String>,
 }
@@ -635,7 +638,7 @@ pub fn plan_link(
     Ok(Change {
         path,
         before,
-        after,
+        after: Some(after),
     })
 }
 
@@ -710,7 +713,7 @@ impl SettingsFile {
         Ok(Change {
             path: self.path,
             before: self.before,
-            after,
+            after: Some(after),
         })
     }
 }
@@ -722,6 +725,7 @@ pub fn plan_skills(dir: &Path, force: bool) -> Result<Plan> {
     Ok(Plan {
         changes,
         kept,
+        retired: Vec::new(),
         notes: Vec::new(),
     })
 }
@@ -827,8 +831,28 @@ pub fn plan(o: &Options) -> Result<Plan> {
             _ => changes.push(Change {
                 path,
                 before,
-                after: text.to_string(),
+                after: Some(text.to_string()),
             }),
+        }
+    }
+    let mut retired = Vec::new();
+    for name in RETIRED_AGENTS {
+        let path = agents.join(name);
+        match read_opt(&path)? {
+            Some(b) if is_released_agent(name, &b) => changes.push(Change {
+                path,
+                before: Some(b),
+                after: None,
+            }),
+            Some(_) => {
+                notes.push(format!(
+                    "Kept {}: kontext no longer installs this agent, and this copy was changed by \
+                     hand. Delete it if you do not use it.",
+                    path.display()
+                ));
+                retired.push(path);
+            }
+            None => {}
         }
     }
 
@@ -857,7 +881,7 @@ pub fn plan(o: &Options) -> Result<Plan> {
             changes.push(Change {
                 path: ptoml,
                 before: Some(text),
-                after,
+                after: Some(after),
             });
         }
         None => notes.push(format!(
@@ -869,6 +893,7 @@ pub fn plan(o: &Options) -> Result<Plan> {
     Ok(Plan {
         changes,
         kept,
+        retired,
         notes,
     })
 }
@@ -889,6 +914,7 @@ pub fn plan_link_only(
     Ok(Plan {
         changes: vec![link],
         kept: Vec::new(),
+        retired: Vec::new(),
         notes,
     })
 }
@@ -916,24 +942,29 @@ impl Plan {
         let mut out = String::new();
         for c in self.changes.iter().filter(|c| c.changed()) {
             let p = c.path.display().to_string();
-            out.push_str(&unified_diff(
-                &p,
-                c.before.as_deref().unwrap_or(""),
-                &c.after,
-            ));
+            match &c.after {
+                Some(after) => {
+                    out.push_str(&unified_diff(&p, c.before.as_deref().unwrap_or(""), after))
+                }
+                None => out.push_str(&format!("{p}: removed (kontext no longer installs it)\n")),
+            }
         }
         out
     }
 
-    /// Writes what changed. Returns the paths written.
+    /// Writes (or removes) what changed. Returns those paths.
     pub fn apply(&self) -> Result<Vec<PathBuf>> {
         let mut written = Vec::new();
         for c in self.changes.iter().filter(|c| c.changed()) {
             if let Some(d) = c.path.parent() {
                 fs::create_dir_all(d)?;
             }
-            write_atomic(&c.path, c.after.as_bytes())
-                .with_context(|| format!("could not write {}", c.path.display()))?;
+            match &c.after {
+                Some(after) => write_atomic(&c.path, after.as_bytes())
+                    .with_context(|| format!("could not write {}", c.path.display()))?,
+                None => fs::remove_file(&c.path)
+                    .with_context(|| format!("could not remove {}", c.path.display()))?,
+            }
             written.push(c.path.clone());
         }
         Ok(written)
