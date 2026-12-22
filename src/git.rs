@@ -131,13 +131,18 @@ pub fn object_at(root: &Path, rev: &str, path: &str) -> Option<String> {
     )
 }
 
-/// The `origin` remote, or the first remote there is.
+/// The `origin` remote, or the first remote there is, as the repo has it
+/// written. `git remote get-url` applies the machine's `insteadOf`, so where
+/// git goes through a local proxy (a sandbox) it names the proxy, not the
+/// repo. Only a short form (`gh:owner/repo`), which needs that rule to mean
+/// anything, is taken expanded.
 pub fn remote_url(root: &Path) -> Option<String> {
-    line(root, &["remote", "get-url", "origin"]).or_else(|| {
-        let first = line(root, &["remote"])?;
-        let name = first.lines().next()?.trim().to_string();
-        line(root, &["remote", "get-url", &name])
-    })
+    let url = |name: &str| {
+        line(root, &["config", "--get", &format!("remote.{name}.url")])
+            .filter(|u| u.contains("://") || u.contains('@'))
+            .or_else(|| line(root, &["remote", "get-url", name]))
+    };
+    url("origin").or_else(|| url(line(root, &["remote"])?.lines().next()?.trim()))
 }
 
 /// If git neither tracks nor ignores `path` (relative to `dir`), the

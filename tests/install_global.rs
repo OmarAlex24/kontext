@@ -190,6 +190,38 @@ fn a_clone_is_known_by_its_remote_and_other_folders_stay_quiet() {
     assert!(text.contains("Prices are in cents"));
 }
 
+/// A sandbox may send git through a local proxy with `insteadOf`: the repo is
+/// still the one written in its config, and the proxy never reaches `[[repos]]`.
+#[test]
+fn a_remote_rewritten_by_the_machine_is_still_the_same_repo() {
+    let p = Project::new();
+    p.kontext_ok(&["decide", "Prices are in cents", "--why", "no rounding"]);
+    add_repo(&p, &p.home, "github.com/omar/billing-app");
+    let gitconfig = p.dir.path().join("rewrites");
+    fs::write(
+        &gitconfig,
+        "[url \"http://127.0.0.1:8790/github/omar/\"]\n\tinsteadOf = https://github.com/omar/\n\
+         [url \"https://github.com/\"]\n\tinsteadOf = gh:\n",
+    )
+    .unwrap();
+    let envs = [("GIT_CONFIG_GLOBAL", gitconfig.to_str().unwrap())];
+    for (name, remote) in [
+        ("proxied", "https://github.com/omar/billing-app.git"),
+        ("short", "gh:omar/billing-app"),
+    ] {
+        let text = start(&p, &checkout(&p, name, remote), &envs);
+        assert!(text.contains("Prices are in cents"), "{name}: {text}");
+    }
+
+    let web = checkout(&p, "web", "https://github.com/omar/web.git");
+    ok(p.cmd(&["install"]).current_dir(&web).envs(envs));
+    let toml = fs::read_to_string(p.home.join("project.toml")).unwrap();
+    assert!(
+        toml.contains("\"github.com/omar/web\"") && !toml.contains("127.0.0.1"),
+        "{toml}"
+    );
+}
+
 #[test]
 fn a_repo_only_gets_its_link_and_loses_its_old_copies() {
     let p = Project::new();
