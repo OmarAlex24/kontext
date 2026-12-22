@@ -1,4 +1,5 @@
-//! `kontext hook <event>` (DESIGN §9): the entry point for the Claude Code hooks.
+//! `kontext hook <event>` (DESIGN §9): the entry point for the Claude Code hooks,
+//! and for Codex's, which send and take the same.
 //!
 //! A hook never blocks the session: it always exits with 0. What happens (and
 //! any errors) is noted in `<kontext-home>/.kontext/hooks.log`. If there is

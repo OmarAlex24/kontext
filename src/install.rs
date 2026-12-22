@@ -290,13 +290,16 @@ fn is_kontext_session_start(cmd: &str) -> bool {
 
 /// Merges a `kontext` hook into `settings`: `hooks.<Event>` with `command`
 /// (`<kontext> hook <event>`). If a `kontext` hook for that event already
-/// exists with another path, its path is changed instead of adding another.
+/// exists with another path, its path is changed instead of adding another. A
+/// new one goes in a group of its own, after the others, with `limits`
+/// (`timeout`…).
 pub fn merge_hook(
     settings: &Json,
     hook_event: &str,
     kontext_event: &str,
     command: &str,
     matcher: Option<&str>,
+    limits: &[(&str, u32)],
 ) -> Result<Json> {
     let mut s = settings.clone();
     let Json::Obj(root) = &mut s else {
@@ -304,13 +307,13 @@ pub fn merge_hook(
     };
     let hooks = root.entry("hooks".to_string()).or_insert_with(Json::obj);
     let Json::Obj(hooks) = hooks else {
-        bail!("`hooks` in settings.json is not an object; leaving it alone");
+        bail!("`hooks` is not an object; leaving it alone");
     };
     let groups = hooks
         .entry(hook_event.to_string())
         .or_insert_with(|| Json::Arr(Vec::new()));
     let Json::Arr(groups) = groups else {
-        bail!("`hooks.{hook_event}` in settings.json is not a list; leaving it alone");
+        bail!("`hooks.{hook_event}` is not a list; leaving it alone");
     };
     for g in groups.iter_mut() {
         let Json::Obj(g) = g else { continue };
@@ -335,7 +338,9 @@ pub fn merge_hook(
     let mut hook = IndexMap::new();
     hook.insert("type".to_string(), Json::Str("command".into()));
     hook.insert("command".to_string(), Json::Str(command.to_string()));
-    hook.insert("timeout".to_string(), Json::Num(15.into()));
+    for (k, n) in limits {
+        hook.insert(k.to_string(), Json::Num((*n).into()));
+    }
     let mut group = IndexMap::new();
     if let Some(m) = matcher {
         group.insert("matcher".to_string(), Json::Str(m.into()));
@@ -454,6 +459,10 @@ pub fn remove_kontext(settings: &Json) -> Json {
     s
 }
 
+/// The starts that get the context. Not Codex's `fork`: the copied history
+/// already has it.
+const START_MATCHER: &str = "startup|resume|clear|compact";
+
 /// Merges the `SessionStart` hook into `settings`. Returns the result.
 pub fn merge_hooks(settings: &Json, command: &str) -> Result<Json> {
     merge_hook(
@@ -461,7 +470,8 @@ pub fn merge_hooks(settings: &Json, command: &str) -> Result<Json> {
         "SessionStart",
         "session-start",
         command,
-        Some("startup|resume|clear|compact"),
+        Some(START_MATCHER),
+        &[("timeout", 15)],
     )
 }
 
@@ -652,9 +662,77 @@ fn merge_kontext(settings: &Json, exe: &str, distill: bool, capture: bool) -> Re
             kontext_event,
             &format!("{exe} hook {kontext_event}"),
             None,
+            &[("timeout", 15)],
         )?;
     }
     merge_permission(&merged, PERMISSION)
+}
+
+/// The user's Codex folder: `$CODEX_HOME`, or `~/.codex`.
+pub fn user_codex_dir() -> Result<PathBuf> {
+    match std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(crate::config::home_dir()?.join(".codex")),
+    }
+}
+
+/// The machine's own Codex hooks, which run without the user's approval. The
+/// variable is for the tests.
+fn machine_codex_hooks() -> PathBuf {
+    std::env::var_os("KONTEXT_CODEX_MACHINE_HOOKS")
+        .map_or_else(|| PathBuf::from("/etc/codex/hooks.json"), PathBuf::from)
+}
+
+/// Merges kontext's hooks into Codex's `hooks.json`, which has the shape of
+/// Claude Code's `hooks`. Codex keeps the user's approval of each hook by its
+/// position in the file, so the ones already there never move.
+fn merge_codex(hooks: &Json, exe: &str) -> Result<Json> {
+    // Codex cuts what a hook says at 2,500 tokens unless told otherwise, and
+    // the context can pass that ([`crate::hook::HARD_CAP`] characters). It
+    // allows a `SessionEnd` 3 seconds at most.
+    let start: &[(&str, u32)] = &[("timeout", 15), ("additionalContextLimit", 4000)];
+    let mut merged = hooks.clone();
+    for (hook_event, event, matcher, limits) in [
+        ("SessionStart", "session-start", Some(START_MATCHER), start),
+        ("PreCompact", "pre-compact", None, &[("timeout", 15)]),
+        ("SessionEnd", "session-end", None, &[("timeout", 3)]),
+    ] {
+        let command = format!("{exe} hook {event}");
+        merged = merge_hook(&merged, hook_event, event, &command, matcher, limits)?;
+    }
+    Ok(merged)
+}
+
+/// kontext's hooks in the user's Codex folder, added to `plan`, if there is one
+/// and the machine does not have them already. Whatever is wrong with its
+/// `hooks.json` is a note: the rest is installed all the same.
+fn plan_codex(exe: &str, plan: &mut Plan) -> Result<()> {
+    let dir = user_codex_dir()?;
+    let machine = read_settings(machine_codex_hooks());
+    if !dir.is_dir() || machine.is_ok_and(|m| has_kontext_hooks(&m.json)) {
+        return Ok(());
+    }
+    let path = dir.join("hooks.json");
+    let change = read_settings(path.clone()).and_then(|s| {
+        let merged = merge_codex(&s.json, exe)?;
+        s.change(&merged)
+    });
+    match change {
+        Ok(c) => {
+            if c.changed() {
+                plan.notes.push(
+                    "Codex runs a new or changed hook only once you approve it: open /hooks in Codex."
+                        .into(),
+                );
+            }
+            plan.changes.push(c);
+        }
+        Err(e) => plan.notes.push(format!(
+            "Codex gets no kontext hooks, {} stays as it is: {e:#}",
+            path.display()
+        )),
+    }
+    Ok(())
 }
 
 /// The agent files in `agents` (a Claude Code `agents/` folder), added to
@@ -700,13 +778,15 @@ fn plan_agents(agents: &Path, force: bool, plan: &mut Plan) -> Result<()> {
 /// agent files in the user's Claude Code folder `dir`, for every repo. The
 /// hooks do nothing in a folder that belongs to no project. The distill's are
 /// always there (each project's setting decides); the capture's run on every
-/// message, so only with `capture` (some project has it on).
+/// message, so only with `capture` (some project has it on). With Codex on the
+/// machine, its hooks too ([`plan_codex`]).
 pub fn plan_global(dir: &Path, exe: &str, capture: bool, force: bool) -> Result<Plan> {
     let settings = read_settings(dir.join("settings.json"))?;
     let merged = merge_kontext(&settings.json, exe, true, capture)?;
     let mut plan = plan_skills(&dir.join("skills"), force)?;
     plan.changes.insert(0, settings.change(&merged)?);
     plan_agents(&dir.join("agents"), force, &mut plan)?;
+    plan_codex(exe, &mut plan)?;
     Ok(plan)
 }
 
@@ -843,7 +923,7 @@ fn read_settings(path: PathBuf) -> Result<SettingsFile> {
     let json = match before.as_deref().filter(|t| !t.trim().is_empty()) {
         Some(t) => serde_json::from_str::<Json>(t).map_err(|e| {
             anyhow::anyhow!(
-                "{} is not valid JSON ({e}); fix it first. Nothing was written",
+                "{} is not valid JSON ({e}); fix it first. It was not changed",
                 path.display()
             )
         })?,
@@ -851,7 +931,7 @@ fn read_settings(path: PathBuf) -> Result<SettingsFile> {
     };
     if !matches!(json, Json::Obj(_)) {
         bail!(
-            "{} is not a JSON object; nothing was written",
+            "{} is not a JSON object; it was not changed",
             path.display()
         );
     }
@@ -1142,7 +1222,7 @@ mod tests {
         assert!(!has_kontext(&theirs));
         assert_eq!(remove_kontext(&theirs), theirs);
         let mut ours = merge_hooks(&theirs, "/bin/kontext hook session-start").unwrap();
-        ours = merge_hook(&ours, "Stop", "stop", "'/a b/kontext' hook stop", None).unwrap();
+        ours = merge_hook(&ours, "Stop", "stop", "'/a b/kontext' hook stop", None, &[]).unwrap();
         ours = merge_permission(&ours, PERMISSION).unwrap();
         assert!(has_kontext(&ours));
         assert_eq!(remove_kontext(&ours), theirs);

@@ -86,6 +86,7 @@ pub const MACHINE_PREFIXES: &[&str] = &[
     // requests it watches. On a real project they were 4 of every 5 turns.
     "Delegated task node:",
     "Delegated task \"",
+    "Delegated task finished. Read the result with task_status",
     "Update on pull request #",
     "[T3 Code: the agent in T3 thread",
     "<side-sessions-event>",

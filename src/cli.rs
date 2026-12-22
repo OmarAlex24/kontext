@@ -701,7 +701,7 @@ pub enum Cmd {
         #[arg(long)]
         update_baseline: bool,
     },
-    /// Proposes decisions, questions, facts and log entries from a Claude Code transcript (with [distill] command)
+    /// Proposes decisions, questions, facts and log entries from a Claude Code or Codex transcript (with [distill] command)
     Distill {
         /// The transcript (.jsonl); only what's new since the last time is read
         #[arg(long, value_name = "PATH", required_unless_present = "wait")]
@@ -1098,9 +1098,9 @@ fn install_skills(dry_run: bool, global: bool, force: bool) -> Result<ExitCode> 
     Ok(ExitCode::SUCCESS)
 }
 
-/// `kontext install --global`: everything in the user's Claude Code folder, for
-/// every repo. It needs no project. It prints the files and not their diffs:
-/// the user's settings can hold secrets.
+/// `kontext install --global`: everything in the user's Claude Code folder, and
+/// the hooks in their Codex folder, for every repo. It needs no project. It
+/// prints the files and not their diffs: the user's settings can hold secrets.
 fn install_global(dry_run: bool, force: bool) -> Result<ExitCode> {
     let dir = install::user_claude_dir()?;
     let machine = Machine::load()?;

@@ -1,6 +1,6 @@
-//! The distill (DESIGN §13): reads a Claude Code transcript, strips secrets,
-//! splits it into chunks and asks a model to propose decisions, questions,
-//! facts and a journal entry. A Rust port of v0's `distill`.
+//! The distill (DESIGN §13): reads a Claude Code or Codex transcript, strips
+//! secrets, splits it into chunks and asks a model to propose decisions,
+//! questions, facts and a journal entry. A Rust port of v0's `distill`.
 //!
 //! - It remembers up to which byte each transcript was read
 //!   (`.kontext/distill-offsets.json`, under `.kontext/distill.lock`), so a
@@ -235,11 +235,72 @@ fn summarize_tool_use(b: &Value) -> String {
     )
 }
 
-/// `(role, text)` of a transcript record. `user` is only what the human said
-/// ([`capture::human_text`]); `assistant`, its text with each tool it used in one
-/// line. Without tool results, reasoning or `<system-reminder>`.
+/// How the blocks that Codex adds under the `user` role start. Only for a record
+/// that does not say what each block is ([`from_codex`]).
+const CODEX_PREFIXES: &[&str] = &[
+    "# AGENTS.md instructions",
+    "<environment_context",
+    "<codex_internal_context",
+    "<recommended_plugins",
+    "<subagent_notification",
+    "<turn_aborted",
+    "<user_shell_command",
+    "<skill",
+    "<audio",
+    "<image",
+];
+
+/// A Codex `response_item` in the shape of a Claude Code record, so both are
+/// read by the same rules. `None` for what is neither a message nor a tool call.
+///
+/// Under the `user` role Codex also puts text of its own. `content_item_kinds`,
+/// parallel to `content`, tells them apart: only `user.text` is the human. The
+/// format is not stable: without that list, [`CODEX_PREFIXES`] decides.
+fn from_codex(payload: &Value) -> Option<Value> {
+    let field = |k: &str| payload.get(k).and_then(Value::as_str);
+    let tool = |input: Value| json!([{"type": "tool_use", "name": field("name"), "input": input}]);
+    let (role, content) = match field("type")? {
+        "function_call" => {
+            let args = field("arguments").unwrap_or_default();
+            let args = serde_json::from_str(args).unwrap_or_else(|_| json!(args));
+            ("assistant", tool(args))
+        }
+        "custom_tool_call" => ("assistant", tool(json!(field("input")))),
+        "message" => {
+            let role = field("role")?;
+            let blocks = payload.get("content")?.as_array()?;
+            let kinds = payload
+                .pointer("/internal_chat_message_metadata_passthrough/content_item_kinds")
+                .and_then(Value::as_array)
+                .filter(|k| k.len() == blocks.len());
+            let said = |i: usize, text: &str| match kinds {
+                _ if role != "user" => true,
+                Some(k) => k[i] == "user.text",
+                None => !CODEX_PREFIXES
+                    .iter()
+                    .any(|p| text.trim_start().starts_with(p)),
+            };
+            let texts = blocks.iter().enumerate().filter_map(|(i, b)| {
+                let known = matches!(b.get("type")?.as_str()?, "input_text" | "output_text");
+                let text = b.get("text")?.as_str()?;
+                (known && said(i, text)).then(|| json!({"type": "text", "text": text}))
+            });
+            (role, texts.collect())
+        }
+        _ => return None,
+    };
+    Some(json!({"type": role, "message": {"content": content}}))
+}
+
+/// `(role, text)` of a transcript record, of Claude Code or Codex. `user` is
+/// only what the human said ([`capture::human_text`]); `assistant`, its text
+/// with each tool it used in one line. Without tool results, reasoning or
+/// `<system-reminder>`.
 pub fn extract_message(rec: &Value, skip_prefixes: &[String]) -> Option<(String, String)> {
     let kind = rec.get("type")?.as_str()?;
+    if kind == "response_item" {
+        return extract_message(&from_codex(rec.get("payload")?)?, skip_prefixes);
+    }
     if kind == "user" {
         return capture::human_text(rec, skip_prefixes).map(|t| (kind.to_string(), t));
     }

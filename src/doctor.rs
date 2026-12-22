@@ -367,6 +367,7 @@ pub fn run(flag: Option<&str>) -> Report {
         &repo_shown,
         &install_fix,
     );
+    check_codex(&mut r);
     let loaded = project
         .as_ref()
         .and_then(|(name, home, _)| Project::load(home).ok().map(|p| (name, home, p)));
@@ -866,6 +867,61 @@ fn check_hooks(
                 install::PERMISSION
             ),
             install_fix.to_string(),
+        );
+    }
+}
+
+/// kontext's hooks in the user's Codex `hooks.json` with no approval in
+/// `config.toml`: Codex skips them. An approval is a key with the file, the
+/// event and the position of the hook; whether its hash still matches is not
+/// checked here.
+fn check_codex(r: &mut Report) {
+    let Ok(dir) = install::user_codex_dir() else {
+        return;
+    };
+    let read = |f: &Path| std::fs::read_to_string(f).unwrap_or_default();
+    let file = dir.join("hooks.json");
+    let hooks: Value = serde_json::from_str(&read(&file)).unwrap_or_default();
+    let mut ours = Vec::new();
+    for groups in hooks["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|e| e.values())
+    {
+        for (g, group) in groups.as_array().into_iter().flatten().enumerate() {
+            for (h, hook) in group["hooks"].as_array().into_iter().flatten().enumerate() {
+                if let Some((bin, event)) = hook["command"].as_str().and_then(install::hook_parts)
+                    && Path::new(&bin).file_name().is_some_and(|n| n == "kontext")
+                {
+                    ours.push(format!("{}:{g}:{h}", event.replace('-', "_")));
+                }
+            }
+        }
+    }
+    if ours.is_empty() {
+        return;
+    }
+    let config: toml::Table = toml::from_str(&read(&dir.join("config.toml"))).unwrap_or_default();
+    let approved = config
+        .get("hooks")
+        .and_then(|h| h.get("state")?.as_table())
+        .is_some_and(|state| {
+            [Some(file.clone()), canon(&file)]
+                .iter()
+                .flatten()
+                .any(|f| {
+                    ours.iter()
+                        .any(|o| state.contains_key(&format!("{}:{o}", f.display())))
+                })
+        });
+    if !approved {
+        r.note(
+            "hooks",
+            format!(
+                "kontext's Codex hooks (in {}) are not approved: Codex skips them",
+                file.display()
+            ),
+            Some("open /hooks in Codex and approve them".into()),
         );
     }
 }
