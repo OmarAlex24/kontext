@@ -95,6 +95,10 @@ pub const MACHINE_PREFIXES: &[&str] = &[
     "[User attached one or more files without additional text.",
     "Update on pull request #",
     "[T3 Code: the agent in T3 thread",
+    "[T3 Code: this message came through T3 Code's tools, not from the user",
+    "[T3 Code: scheduled task",
+    // What T3 Sentinel says to a chat about its sandbox.
+    "[t3-sentinel]",
     "<side-sessions-event>",
     "<scheduled-task",
     "Context handoff (",
@@ -1270,6 +1274,9 @@ mod tests {
         );
         for machine in [
             "[T3 Code: the agent in T3 thread \"Exports\" sent this message, not the user.]\n\nDo it",
+            "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nDo it",
+            "[T3 Code: scheduled task \"nightly\" sent this prompt, not the user typing in this chat.]\n\nDo it",
+            "[t3-sentinel] This chat's sandbox disk (/data) was expanded",
             "Delegated task \"Exports\" finished",
             "Delegated tasks finished. Call task_status for each",
             "Background command completed: 3 exported",
