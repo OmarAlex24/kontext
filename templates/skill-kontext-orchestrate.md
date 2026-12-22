@@ -41,10 +41,6 @@ A task that is understood, low risk and has nothing to run in parallel is done b
 - **Another machine** needs the project on a kontext server and a token (`kontext token create --role coordinator --epic <name> --ttl 8h`), passed as a secret, never in the repo.
 - **Your conversation** is re-read by every later request: keep bulk reading and long output out of it, and ask for hand-backs of about five lines. The detail goes in kontext.
 
-## `kontext dispatch <epic>`: an epic in its own sandbox
-
-It refuses (exit 2, one line why) unless the project syncs through a kontext server, the plan is signed, the epic is open with everything it comes after closed, no sandbox of its own is left, fewer than `[dispatch] max_sandboxes` run, and the owner set the agent credential on their machine (`claude setup-token`, then `kontext dispatch credential set`; you never handle it). It can take 20 minutes: run it in the background (if it is killed, the watcher finishes the start) and follow it with `kontext dispatch status`. A stuck one reaches you as a question. A clone that fails with 403 needs the owner to give Boat's GitHub app access to the repo. A one-task epic needs no sandbox.
-
 ## What kontext enforces
 
 - **Claims:** one holder per task. A claim with no journal entry for 2 h expires; `kontext release <T> --why "…"` frees it before. Relaunch an agent that was cut off under the same identity.

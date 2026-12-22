@@ -167,8 +167,6 @@ fn dry_run_writes_nothing_then_install_is_idempotent() {
         "kontext assign <T> --to agent:<x>-impl-1",
         "kontext ask --to pm",
         "never the user",
-        "`[dispatch] max_sandboxes`",
-        "It can take 20 minutes",
         "--since <mark>",
         "stale context",
         "re-read by every later request",
