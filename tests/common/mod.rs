@@ -104,6 +104,9 @@ impl Project {
             .env("KONTEXT_PROJECT", "demo")
             .env("KONTEXT_ACTOR", "human:omar")
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            // Never the settings of whoever runs the tests: kontext may be
+            // installed there for every repo.
+            .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude-user"))
             .current_dir(self.dir.path());
         c
     }

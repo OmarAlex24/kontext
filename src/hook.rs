@@ -305,6 +305,25 @@ pub fn inbox_line(store: &mut Store, project: &Project) -> Result<Option<String>
     Ok(crate::inbox::hook_line(&ib))
 }
 
+/// The project of a session in `dir`. The hooks may be the user's own
+/// (`kontext install --global`) and then run in every folder, so being the only
+/// project registered is not enough here: the session must be in one of its
+/// repos, or in a sandbox whose `KONTEXT_TOKEN` is that project's.
+fn hook_project(dir: &Path) -> Option<config::Resolved> {
+    let machine = config::Machine::load().ok()?;
+    let (name, source) = config::choose_project(None, dir, &machine).ok()?;
+    let sandbox = || {
+        std::env::var("KONTEXT_TOKEN")
+            .ok()
+            .and_then(|t| config::Token::parse(&t).ok())
+            .is_some_and(|t| t.project == name)
+    };
+    if source == config::ProjectSource::OnlyOne && !sandbox() {
+        return None;
+    }
+    config::resolve_project_in(Some(&name), dir).ok()
+}
+
 fn run_inner(
     event: &str,
     data: &Value,
@@ -316,7 +335,7 @@ fn run_inner(
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
         .or_else(|| std::env::current_dir().ok())?;
-    let resolved = config::resolve_project_in(None, &dir).ok()?;
+    let resolved = hook_project(&dir)?;
     let home = resolved.home.clone();
     let res = (|| -> Result<String> {
         let mut note = format!(

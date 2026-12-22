@@ -611,6 +611,161 @@ pub struct Options<'a> {
     pub local: bool,
     /// Sets `worktree_role` in `.kontext.toml`.
     pub worktree_role: Option<&'a str>,
+    /// kontext is installed for the user ([`installed_for_user`]): the repo
+    /// needs no hooks, skills or agent files of its own.
+    pub user_wide: bool,
+}
+
+/// The user's Claude Code folder: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+pub fn user_claude_dir() -> Result<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(crate::config::home_dir()?.join(".claude")),
+    }
+}
+
+/// Are kontext's hooks in the user's settings (`kontext install --global`)?
+pub fn installed_for_user() -> bool {
+    user_claude_dir()
+        .and_then(|d| read_settings(d.join("settings.json")))
+        .is_ok_and(|s| has_kontext_hooks(&s.json))
+}
+
+/// Merges kontext's hooks and permission into `settings`. `SessionEnd` is
+/// shared by the distill and the capture: one entry, which does both jobs.
+fn merge_kontext(settings: &Json, exe: &str, distill: bool, capture: bool) -> Result<Json> {
+    let mut merged = merge_hooks(settings, &format!("{exe} hook session-start"))?;
+    let mut events: Vec<(&str, &str)> = Vec::new();
+    if distill {
+        events.extend([("PreCompact", "pre-compact"), ("SessionEnd", "session-end")]);
+    }
+    if capture {
+        events.extend([("UserPromptSubmit", "user-prompt-submit"), ("Stop", "stop")]);
+        if !distill {
+            events.push(("SessionEnd", "session-end"));
+        }
+    }
+    for (hook_event, kontext_event) in events {
+        merged = merge_hook(
+            &merged,
+            hook_event,
+            kontext_event,
+            &format!("{exe} hook {kontext_event}"),
+            None,
+        )?;
+    }
+    merge_permission(&merged, PERMISSION)
+}
+
+/// The agent files in `agents` (a Claude Code `agents/` folder), added to
+/// `plan`: one changed by hand is kept unless `force`, and a released copy of
+/// a retired one is removed.
+fn plan_agents(agents: &Path, force: bool, plan: &mut Plan) -> Result<()> {
+    for (name, text) in AGENTS {
+        let path = agents.join(name);
+        let before = read_opt(&path)?;
+        match &before {
+            // From an older version: replaced. Changed by hand: kept.
+            Some(b) if b != text && !force && !is_released_agent(name, b) => plan.kept.push(path),
+            _ => plan.changes.push(Change {
+                path,
+                before,
+                after: Some(text.to_string()),
+            }),
+        }
+    }
+    for name in RETIRED_AGENTS {
+        let path = agents.join(name);
+        match read_opt(&path)? {
+            Some(b) if is_released_agent(name, &b) => plan.changes.push(Change {
+                path,
+                before: Some(b),
+                after: None,
+            }),
+            Some(_) => {
+                plan.notes.push(format!(
+                    "Kept {}: kontext no longer installs this agent, and this copy was changed by \
+                     hand. Delete it if you do not use it.",
+                    path.display()
+                ));
+                plan.retired.push(path);
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// `kontext install --global`: the hooks, the permission, the skills and the
+/// agent files in the user's Claude Code folder `dir`, for every repo. The
+/// hooks do nothing in a folder that belongs to no project. The distill's are
+/// always there (each project's setting decides); the capture's run on every
+/// message, so only with `capture` (some project has it on).
+pub fn plan_global(dir: &Path, exe: &str, capture: bool, force: bool) -> Result<Plan> {
+    let settings = read_settings(dir.join("settings.json"))?;
+    let merged = merge_kontext(&settings.json, exe, true, capture)?;
+    let mut plan = plan_skills(&dir.join("skills"), force)?;
+    plan.changes.insert(0, settings.change(&merged)?);
+    plan_agents(&dir.join("agents"), force, &mut plan)?;
+    Ok(plan)
+}
+
+/// With kontext installed for the user, what an earlier `kontext install` left
+/// in `repo` goes: its entries in `settings.local.json`, and the skills and
+/// agent files git does not track that match a kontext version (Claude Code
+/// would load those stale copies too). What git tracks belongs to the repo.
+fn plan_without_own_copies(repo: &Path, plan: &mut Plan) -> Result<()> {
+    let claude = repo.join(".claude");
+    if let Ok(local) = read_settings(claude.join("settings.local.json")) {
+        let cleaned = remove_kontext(&local.json);
+        if cleaned != local.json {
+            plan.changes.push(local.change(&cleaned)?);
+        }
+    }
+    let shared = read_settings(claude.join("settings.json"));
+    if shared.is_ok_and(|s| has_kontext_hooks(&s.json)) {
+        plan.notes.push(format!(
+            "kontext's hooks are also in {}: Claude Code runs an identical hook once, but one with \
+             another binary path runs as well. Remove them there if this repo needs none of its own.",
+            claude.join("settings.json").display()
+        ));
+    }
+    let skills = SKILLS
+        .iter()
+        .map(|(d, t)| (format!("skills/{d}/SKILL.md"), *d, Some(*t), true));
+    let agents = AGENTS
+        .iter()
+        .map(|(n, t)| (n, Some(*t)))
+        .chain(RETIRED_AGENTS.iter().map(|n| (n, None)))
+        .map(|(n, t)| (format!("agents/{n}"), *n, t, false));
+    for (rel, name, current, skill) in skills.chain(agents) {
+        let path = claude.join(&rel);
+        let Some(text) = read_opt(&path)? else {
+            continue;
+        };
+        let ours = current == Some(text.as_str())
+            || if skill {
+                is_released_skill(name, &text)
+            } else {
+                is_released_agent(name, &text)
+            };
+        if crate::git::tracked(repo, &format!(".claude/{rel}")) {
+            continue;
+        }
+        if ours {
+            plan.changes.push(Change {
+                path,
+                before: Some(text),
+                after: None,
+            });
+        } else {
+            plan.notes.push(format!(
+                "Kept {}: it was changed by hand, and it comes before the one installed for the user.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The `.kontext.toml` of `repo`: kept as it is if it exists, else `project`
@@ -730,25 +885,9 @@ pub fn plan_skills(dir: &Path, force: bool) -> Result<Plan> {
     })
 }
 
-/// What `kontext install` would do, without writing anything.
-pub fn plan(o: &Options) -> Result<Plan> {
-    let mut changes = Vec::new();
-    let mut notes = Vec::new();
-
-    let linked = matches!(crate::git::checkout(o.repo), Some((_, true)));
-    let link = plan_link(o.repo, o.project_name, o.default_role, o.worktree_role)?;
-    if link.before.is_none() && o.default_role == "pm" && linked {
-        notes.push(format!(
-            "This is a linked git worktree: its own .kontext.toml with default_role = \"pm\" marks \
-             it as the PM's (`{}` writes only that file). Claude Code reads .claude/settings.json \
-             from the session's folder and .claude/settings.local.json from the main checkout's \
-             root (its settings docs): the hooks written here reach sessions in this worktree \
-             only; for every checkout, run `kontext install --local` in the main checkout.",
-            crate::capture::MARK_COMMAND
-        ));
-    }
-    changes.push(link);
-
+/// kontext's part of `.claude/` in the repo: the hooks, the permission, the
+/// skills and the agent files, added to `plan`.
+fn plan_claude(o: &Options, plan: &mut Plan) -> Result<()> {
     // kontext's hooks and permission live in one of the two files: in
     // `settings.local.json` with `--local` or if they are already there.
     let claude = o.repo.join(".claude");
@@ -768,10 +907,10 @@ pub fn plan(o: &Options) -> Result<Plan> {
             if o.local {
                 let cleaned = remove_kontext(&shared.json);
                 if cleaned != shared.json {
-                    changes.push(shared.change(&cleaned)?);
+                    plan.changes.push(shared.change(&cleaned)?);
                 }
             } else if in_shared {
-                notes.push(format!(
+                plan.notes.push(format!(
                     "kontext's hooks are in both {} and {}: a copy that differs (another binary \
                      path) runs as well. This changes only the second; `kontext install --local` \
                      removes the copy in the first.",
@@ -779,7 +918,7 @@ pub fn plan(o: &Options) -> Result<Plan> {
                     l.path.display()
                 ));
             } else {
-                notes.push(format!(
+                plan.notes.push(format!(
                     "kontext's hooks and permission are in {} (`kontext install --local`): kept there.",
                     l.path.display()
                 ));
@@ -788,72 +927,52 @@ pub fn plan(o: &Options) -> Result<Plan> {
         }
         None => shared,
     };
-    let parsed = target.json.clone();
-    let mut merged = merge_hooks(&parsed, &format!("{} hook session-start", o.exe))?;
-    // `SessionEnd` is shared by the distill and the capture: one entry, which
-    // does both jobs.
-    let mut events: Vec<(&str, &str)> = Vec::new();
-    if o.distill {
-        events.extend([("PreCompact", "pre-compact"), ("SessionEnd", "session-end")]);
-    }
-    if o.capture {
-        events.extend([("UserPromptSubmit", "user-prompt-submit"), ("Stop", "stop")]);
-        if !o.distill {
-            events.push(("SessionEnd", "session-end"));
-        }
-    }
-    for (hook_event, kontext_event) in events {
-        merged = merge_hook(
-            &merged,
-            hook_event,
-            kontext_event,
-            &format!("{} hook {kontext_event}", o.exe),
-            None,
-        )?;
-    }
-    merged = merge_permission(&merged, PERMISSION)?;
+    let merged = merge_kontext(&target.json, &o.exe, o.distill, o.capture)?;
     let change = target.change(&merged)?;
     if o.local && change.before.is_none() {
-        notes.extend(exclude_note(o.repo, ".claude/settings.local.json"));
+        plan.notes
+            .extend(exclude_note(o.repo, ".claude/settings.local.json"));
     }
-    changes.push(change);
+    plan.changes.push(change);
 
-    let (skills, mut kept) = skill_changes(&o.repo.join(".claude").join("skills"), o.force)?;
-    changes.extend(skills);
+    let (skills, kept) = skill_changes(&claude.join("skills"), o.force)?;
+    plan.changes.extend(skills);
+    plan.kept.extend(kept);
+    plan_agents(&claude.join("agents"), o.force, plan)
+}
 
-    let agents = o.repo.join(".claude").join("agents");
-    for (name, text) in AGENTS {
-        let path = agents.join(name);
-        let before = read_opt(&path)?;
-        match &before {
-            // From an older version: replaced. Changed by hand: kept.
-            Some(b) if b != text && !o.force && !is_released_agent(name, b) => kept.push(path),
-            _ => changes.push(Change {
-                path,
-                before,
-                after: Some(text.to_string()),
-            }),
-        }
+/// What `kontext install` would do, without writing anything.
+pub fn plan(o: &Options) -> Result<Plan> {
+    let mut plan = Plan {
+        changes: Vec::new(),
+        kept: Vec::new(),
+        retired: Vec::new(),
+        notes: Vec::new(),
+    };
+
+    let linked = matches!(crate::git::checkout(o.repo), Some((_, true)));
+    let link = plan_link(o.repo, o.project_name, o.default_role, o.worktree_role)?;
+    if link.before.is_none() && o.default_role == "pm" && linked {
+        plan.notes.push(format!(
+            "This is a linked git worktree: its own .kontext.toml with default_role = \"pm\" marks \
+             it as the PM's (`{}` writes only that file). Claude Code reads .claude/settings.json \
+             from the session's folder and .claude/settings.local.json from the main checkout's \
+             root (its settings docs): the hooks written here reach sessions in this worktree \
+             only; for every checkout, run `kontext install --local` in the main checkout.",
+            crate::capture::MARK_COMMAND
+        ));
     }
-    let mut retired = Vec::new();
-    for name in RETIRED_AGENTS {
-        let path = agents.join(name);
-        match read_opt(&path)? {
-            Some(b) if is_released_agent(name, &b) => changes.push(Change {
-                path,
-                before: Some(b),
-                after: None,
-            }),
-            Some(_) => {
-                notes.push(format!(
-                    "Kept {}: kontext no longer installs this agent, and this copy was changed by \
-                     hand. Delete it if you do not use it.",
-                    path.display()
-                ));
-                retired.push(path);
-            }
-            None => {}
-        }
+    plan.changes.push(link);
+
+    if o.user_wide && !o.local {
+        plan.notes.push(format!(
+            "kontext is installed for your user ({}): this repo needs no hooks, skills or agent \
+             files of its own.",
+            user_claude_dir()?.display()
+        ));
+        plan_without_own_copies(o.repo, &mut plan)?;
+    } else {
+        plan_claude(o, &mut plan)?;
     }
 
     let ptoml = o.home.join("project.toml");
@@ -878,24 +997,19 @@ pub fn plan(o: &Options) -> Result<Plan> {
             let remote =
                 git_out(o.repo, &["remote", "get-url", "origin"]).map(|r| normalize_remote(&r));
             let after = with_repo(&text, &project, &name, remote.as_deref())?;
-            changes.push(Change {
+            plan.changes.push(Change {
                 path: ptoml,
                 before: Some(text),
                 after: Some(after),
             });
         }
-        None => notes.push(format!(
+        None => plan.notes.push(format!(
             "This is a linked worktree of a bare git repo: [[repos]] of {} is left as it is (it \
              names repos, not worktrees); add the repo there by hand if it is missing.",
             ptoml.display()
         )),
     }
-    Ok(Plan {
-        changes,
-        kept,
-        retired,
-        notes,
-    })
+    Ok(plan)
 }
 
 /// `kontext install --link-only`: only the `.kontext.toml` of `repo`, as

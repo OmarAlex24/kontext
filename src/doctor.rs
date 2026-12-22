@@ -570,6 +570,7 @@ fn check_config(
             "from {}, the main checkout's: this linked git worktree has none of its own",
             p.display()
         ),
+        ProjectSource::Remote(url) => format!("{url} is in its [[repos]]"),
         ProjectSource::OnlyOne => "the only project registered".to_string(),
     };
     match machine.project_home(&name) {
@@ -1142,6 +1143,8 @@ fn check_skills(
             force: false,
             local: false,
             worktree_role: None,
+            // The user's own copies are checked below.
+            user_wide: false,
         }),
         None => install::plan_skills(&skills_dir, false),
     };

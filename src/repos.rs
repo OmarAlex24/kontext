@@ -30,7 +30,8 @@ pub struct Repos {
     here: Option<Here>,
 }
 
-fn remote_key(url: &str) -> String {
+/// What two URLs of the same remote have in common.
+pub fn remote_key(url: &str) -> String {
     normalize_remote(url).to_lowercase()
 }
 

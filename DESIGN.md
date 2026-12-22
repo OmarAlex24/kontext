@@ -408,6 +408,12 @@ Workers (implementers, testers, scouts) don't use the hook: their context is the
 
 ### 9.3 What `kontext install` installs
 
+> **Implemented: once per machine (`kontext install --global`).** Installing repo by repo left out every checkout without the files: a new clone, a sandbox, a repo whose `.claude/` is not committed. And each kontext update had to be repeated in each one.
+> - **Where.** Everything below except `.kontext.toml` and `[[repos]]` goes in the user's Claude Code folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`). The settings file keeps its mode, and its content is never printed: it can hold secrets.
+> - **Which project.** After `--project`, `KONTEXT_PROJECT` and `.kontext.toml`, the project is the one with this checkout's git remote in `[[repos]]` (compared without protocol, user, `.git` or case). A remote in two projects is refused by name. `[[repos]]` travels with `project.toml`, so the same clone works on every machine that has the project.
+> - **Everywhere else, nothing.** The hooks no longer take "the only project registered" as an answer: a session has to be in one of the project's repos, or in a sandbox whose `KONTEXT_TOKEN` is that project's. The commands still do.
+> - **What a repo keeps.** With it, `kontext install` in a repo writes only the link, and removes its own older copies: a repo's skill or agent file comes before the user's, so a forgotten one would stay in use. Files git tracks, or changed by hand, are left with a note.
+
 In the code repo:
 - `.kontext.toml` with `project = "<name>"` and `default_role`.
 - Hooks in `.claude/settings.json`: `SessionStart` → `kontext hook session-start`; `PreCompact` and `SessionEnd` → `kontext hook distill`. They are merged without touching what is already there, and the diff is shown before writing (as `install-hooks` does today).

@@ -793,9 +793,11 @@ pub enum Cmd {
         /// kontext-pm), in the repo's .claude/skills/, without the agent files; no project needed
         #[arg(long)]
         skills_only: bool,
-        /// With --skills-only: in your user's skills (~/.claude/skills/, or $CLAUDE_CONFIG_DIR/skills/)
-        /// instead of the repo's
-        #[arg(long, requires = "skills_only")]
+        /// Once for this machine, for every repo: the hooks, the permission, the skills and the
+        /// agent files go in ~/.claude (or $CLAUDE_CONFIG_DIR). Run it again after updating
+        /// kontext. The hooks do nothing in a repo that belongs to no project; `kontext setup` (or
+        /// `install`) in a repo then only links it. With --skills-only: only the skills
+        #[arg(long, conflicts_with_all = ["link_only", "local", "worktree_role"])]
         global: bool,
         /// Only .kontext.toml, in this checkout: nothing under .claude/, no skills, no agent
         /// files, no [[repos]] change. In a linked git worktree, with --role pm (the default), it
@@ -1122,10 +1124,7 @@ pub fn main() -> ExitCode {
 /// `kontext-migrate` skill before creating one.
 fn install_skills(dry_run: bool, global: bool, force: bool) -> Result<ExitCode> {
     let dir = if global {
-        match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d).join("skills"),
-            None => config::home_dir()?.join(".claude").join("skills"),
-        }
+        install::user_claude_dir()?.join("skills")
     } else {
         install::repo_root(&std::env::current_dir()?)
             .join(".claude")
@@ -1159,6 +1158,64 @@ fn install_skills(dry_run: bool, global: bool, force: bool) -> Result<ExitCode> 
     }
     for p in plan.apply()? {
         println!("Wrote {}", p.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `kontext install --global`: everything in the user's Claude Code folder, for
+/// every repo. It needs no project. It prints the files and not their diffs:
+/// the user's settings can hold secrets.
+fn install_global(dry_run: bool, force: bool) -> Result<ExitCode> {
+    let dir = install::user_claude_dir()?;
+    let machine = Machine::load()?;
+    let projects: Vec<(&String, Project)> = machine
+        .projects
+        .keys()
+        .filter_map(|n| Some((n, Project::load(&machine.project_home(n).ok()?).ok()?)))
+        .collect();
+    let capture = projects
+        .iter()
+        .any(|(_, p)| crate::capture::Settings::of(p).enabled);
+    let plan = install::plan_global(&dir, &exe_quoted()?, capture, force)?;
+    for k in &plan.kept {
+        println!(
+            "Kept {}: it was changed by hand (it matches no kontext version). `kontext install --global --force` replaces it.",
+            k.display()
+        );
+    }
+    for n in &plan.notes {
+        println!("{n}");
+    }
+    let changed: Vec<_> = plan.changes.iter().filter(|c| c.changed()).collect();
+    for c in &changed {
+        let what = match (&c.before, &c.after) {
+            (_, None) => "removed: kontext no longer installs it",
+            (None, _) => "new",
+            _ => "changed",
+        };
+        println!("{} ({what})", c.path.display());
+    }
+    if changed.is_empty() {
+        println!("Everything is up to date in {}.", dir.display());
+    } else if dry_run {
+        println!("Dry run (--dry-run): nothing was written.");
+    } else {
+        plan.apply()?;
+        println!("Installed in {} for every repo.", dir.display());
+    }
+    // Which repos the hooks act in, and which projects no clone is known by.
+    for (name, p) in &projects {
+        let remotes: Vec<&str> = p.repos.iter().filter_map(|r| r.remote.as_deref()).collect();
+        if remotes.is_empty() {
+            println!(
+                "Project {name}: no repo with a git remote yet. Run `kontext --project {name} install` in its repo."
+            );
+        } else {
+            println!("Project {name}: {}", remotes.join(", "));
+        }
+    }
+    if let Some(note) = build_dir_note() {
+        println!("{note}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1427,7 +1484,8 @@ fn auto_sync_target(cli: &Cli) -> Option<(PathBuf, crate::remote::Remote)> {
         | Cmd::Ui { .. } => return None,
         Cmd::Install {
             skills_only: true, ..
-        } => return None,
+        }
+        | Cmd::Install { global: true, .. } => return None,
         // The watcher syncs on its own; the credential is this machine's.
         Cmd::Dispatch {
             cmd: Some(DispatchCmd::Credential { .. } | DispatchCmd::Watch { .. }),
@@ -1939,6 +1997,12 @@ fn run_cmd(cli: Cli) -> Result<ExitCode> {
             force,
             ..
         } => install_skills(dry_run, global, force),
+        Cmd::Install {
+            global: true,
+            dry_run,
+            force,
+            ..
+        } => install_global(dry_run, force),
         Cmd::Install {
             dry_run,
             force,
@@ -3707,6 +3771,7 @@ pub(crate) fn install_plan(
             force: how.force,
             local: how.local,
             worktree_role: how.worktree_role,
+            user_wide: install::installed_for_user(),
         })?
     };
     Ok((plan, repo, resolved))
