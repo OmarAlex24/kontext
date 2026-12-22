@@ -459,8 +459,8 @@ pub fn remove_kontext(settings: &Json) -> Json {
     s
 }
 
-/// The starts that get the context. Not Codex's `fork`: the copied history
-/// already has it.
+/// The starts that get the context. Not Codex's `fork`: the chat keeps the
+/// history it comes from, which already has it.
 const START_MATCHER: &str = "startup|resume|clear|compact";
 
 /// Merges the `SessionStart` hook into `settings`. Returns the result.

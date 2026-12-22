@@ -1174,3 +1174,99 @@ fn a_codex_chat_gives_only_what_the_human_said() {
     let sent = calls(&fake).remove(1);
     assert!(sent.contains("Refunds take 10 days") && !sent.contains(said));
 }
+
+/// Codex does not give its hooks the `env` of Claude Code's settings.
+#[test]
+fn the_model_gets_the_env_of_the_claude_settings_and_no_log_does() {
+    let p = Project::new();
+    let user = p.dir.path().join("user");
+    let settings = user.join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let env = json!({"env": {
+        "ANTHROPIC_BASE_URL": "https://settings.invented",
+        "ANTHROPIC_AUTH_TOKEN": "invented-tok-7",
+        "INVENTED_NUMBER": 30000,
+        "INVENTED_FLAG": true,
+        "INVENTED_LIST": ["x"],
+        "INVENTED_NUL": "a\u{0}b",
+        "INVENTED-NAME": "x",
+        "1INVENTED": "x",
+        "CLAUDE_CODE_SESSION_ID": "x",
+        "KONTEXT_DISTILL_PENDING": "x",
+        "KONTEXT_DISTILL_DISABLE": "x",
+    }});
+    fs::write(&settings, env.to_string()).unwrap();
+    let t = transcript(&p);
+    let script = p.dir.path().join("model.sh");
+    set_distill(&p, &format!("sh {}", script.display()), "");
+    let distill = |model: &str| {
+        fs::write(&script, format!("cat >/dev/null; {model}\n")).unwrap();
+        let out = p
+            .cmd(&["distill", "--transcript", t.to_str().unwrap()])
+            .env("HOME", &user)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .env("ANTHROPIC_BASE_URL", "https://environment.invented")
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+
+    // However it fails, what it printed is told without the value, also when
+    // the message is cut in the middle of it.
+    let long = "x".repeat(290);
+    for model in [
+        "echo \"denied: $ANTHROPIC_AUTH_TOKEN\" >&2; exit 1".to_string(),
+        format!("echo \"{long} $ANTHROPIC_AUTH_TOKEN\" >&2; exit 1"),
+        r#"printf '{"type":"result","is_error":true,"result":"denied: %s"}' "$ANTHROPIC_AUTH_TOKEN""#
+            .to_string(),
+        "echo \"denied: $ANTHROPIC_AUTH_TOKEN\"".to_string(),
+        "echo \"{denied: $ANTHROPIC_AUTH_TOKEN}\"".to_string(),
+    ] {
+        let (ok, out) = distill(&model);
+        assert!(!ok && !out.contains("invented-"), "{model}: {out}");
+        assert!(out.contains("denied: [REDACTED:env]") || out.contains("xxx"), "{out}");
+    }
+    let log = fs::read_to_string(p.home.join(".kontext/distill.log")).unwrap();
+    assert!(
+        log.contains("[REDACTED:env]") && !log.contains("invented-"),
+        "{log}"
+    );
+
+    let seen = p.dir.path().join("env.txt");
+    let dump = format!("env > {}; echo '{{}}'", seen.display());
+    let (ok, out) = distill(&dump);
+    assert!(ok, "{out}");
+    let env = fs::read_to_string(&seen).unwrap();
+    let get = |k: &str| env.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
+    assert_eq!(get("ANTHROPIC_AUTH_TOKEN"), Some("invented-tok-7"));
+    assert_eq!(
+        get("ANTHROPIC_BASE_URL"),
+        Some("https://environment.invented")
+    );
+    assert_eq!(get("INVENTED_NUMBER"), Some("30000"));
+    assert_eq!(get("INVENTED_FLAG"), Some("true"));
+    assert_eq!(get("KONTEXT_DISTILL_DISABLE"), Some("1"));
+    for k in [
+        "INVENTED_LIST",
+        "INVENTED_NUL",
+        "INVENTED-NAME",
+        "1INVENTED",
+        "CLAUDE_CODE_SESSION_ID",
+        "KONTEXT_DISTILL_PENDING",
+    ] {
+        assert_eq!(get(k), None, "{k}");
+    }
+
+    // Settings that cannot be read change nothing.
+    fs::write(&settings, "{ not json").unwrap();
+    let more = fs::read_to_string(&t).unwrap() + &line("user", "Go on", "2026-11-03T11:00:00Z");
+    fs::write(&t, more).unwrap();
+    assert!(distill(&dump).0);
+    assert!(
+        !fs::read_to_string(&seen)
+            .unwrap()
+            .contains("invented-tok-7")
+    );
+}

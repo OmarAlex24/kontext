@@ -87,6 +87,12 @@ pub const MACHINE_PREFIXES: &[&str] = &[
     "Delegated task node:",
     "Delegated task \"",
     "Delegated task finished. Read the result with task_status",
+    "Delegated tasks finished. Call task_status",
+    // Then `: ` or ` (exit N): `, and the command's output.
+    "Background command completed:",
+    "Background command completed (exit ",
+    "Continue where you left off.",
+    "[User attached one or more files without additional text.",
     "Update on pull request #",
     "[T3 Code: the agent in T3 thread",
     "<side-sessions-event>",
@@ -1265,6 +1271,11 @@ mod tests {
         for machine in [
             "[T3 Code: the agent in T3 thread \"Exports\" sent this message, not the user.]\n\nDo it",
             "Delegated task \"Exports\" finished",
+            "Delegated tasks finished. Call task_status for each",
+            "Background command completed: 3 exported",
+            "Background command completed (exit 1): no such file",
+            "Continue where you left off.",
+            "[User attached one or more files without additional text. See them]",
             "<side-sessions-event>x</side-sessions-event>",
             "<scheduled-task name=\"nightly\">x</scheduled-task>",
             "Context handoff (compacted): x",
@@ -1273,6 +1284,8 @@ mod tests {
         ] {
             assert_eq!(said(typed(machine)), None, "{machine}");
         }
+        let near = "Background command completed, but the export is empty";
+        assert_eq!(said(typed(near)).as_deref(), Some(near));
         // Another sender in `origin` is a machine; `human` proves nothing.
         let from = |kind: &str, t: &str| {
             let mut v = typed(t);

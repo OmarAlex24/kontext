@@ -971,25 +971,92 @@ fn kill_group(pid: u32) {
     }
 }
 
+/// The `env` of the user's Claude Code `settings.json`: where a proxy's address
+/// and token usually are. Claude Code gives it to its hooks, but Codex (or a
+/// terminal) does not, and the default command does not read the settings.
+///
+/// The values are secrets: no `Debug` on purpose, and what the command prints
+/// goes through [`SettingsEnv::hide`] before it is in any message.
+struct SettingsEnv(Vec<(String, String)>);
+
+impl SettingsEnv {
+    /// Empty if the file is missing or cannot be read.
+    fn load() -> SettingsEnv {
+        let settings: Value = crate::install::user_claude_dir()
+            .ok()
+            .and_then(|d| fs::read_to_string(d.join("settings.json")).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let valid = |k: &str| {
+            !k.starts_with(|c: char| c.is_ascii_digit())
+                && !k.is_empty()
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let vars = settings.get("env").and_then(Value::as_object);
+        let vars = vars.into_iter().flatten().filter_map(|(k, v)| {
+            let v = match v {
+                Value::String(_) | Value::Number(_) | Value::Bool(_) => text_of(v),
+                _ => return None,
+            };
+            (valid(k) && !v.contains('\0')).then(|| (k.clone(), v))
+        });
+        SettingsEnv(vars.collect())
+    }
+
+    /// Those for the model's command: what is already in the environment wins,
+    /// and what says which session this is stays out.
+    fn missing(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0
+            .iter()
+            .filter(|(k, _)| !SESSION_VARS.contains(&k.as_str()) && std::env::var_os(k).is_none())
+            .map(|(k, v)| (k, v))
+    }
+
+    /// `text` without these values (line by line; one of up to 3 characters is
+    /// a switch, not a secret) or anything else that looks like a credential.
+    fn hide(&self, text: &str) -> String {
+        let mut values: Vec<&str> = self
+            .0
+            .iter()
+            .flat_map(|(_, v)| v.lines().map(str::trim))
+            .filter(|v| v.chars().count() > 3)
+            .collect();
+        // The longest first: one value may be part of another.
+        values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let mut text = text.to_string();
+        for v in values {
+            text = text.replace(v, "[REDACTED:env]");
+        }
+        redact(&text).0
+    }
+}
+
 /// Runs the model's command with the prompt on stdin, in an empty folder and in
 /// its own process group. Returns the text of the reply.
-pub fn call_model(command: &str, prompt: &str, timeout: Duration) -> Result<String> {
+fn call_model(command: &str, prompt: &str, timeout: Duration, env: &SettingsEnv) -> Result<String> {
     let dir = std::env::temp_dir().join(format!(
         "kontext-distill-{}-{}",
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond()
     ));
     fs::create_dir_all(&dir)?;
-    let res = call_model_in(&dir, command, prompt, timeout);
+    let res = call_model_in(&dir, command, prompt, timeout, env);
     let _ = fs::remove_dir_all(&dir);
     res
 }
 
-fn call_model_in(dir: &Path, command: &str, prompt: &str, timeout: Duration) -> Result<String> {
+fn call_model_in(
+    dir: &Path,
+    command: &str,
+    prompt: &str,
+    timeout: Duration,
+    env: &SettingsEnv,
+) -> Result<String> {
     let mut child = Command::new("sh")
         .arg("-c")
         .arg(command)
         .current_dir(dir)
+        .envs(env.missing())
         .env("PWD", dir)
         // The model must not distill its own session again (kontext hooks).
         .env("KONTEXT_DISTILL_DISABLE", "1")
@@ -1047,15 +1114,15 @@ fn call_model_in(dir: &Path, command: &str, prompt: &str, timeout: Duration) -> 
                 .code()
                 .map(|c| format!("exited with {c}"))
                 .unwrap_or_else(|| "killed by a signal".into()),
-            one_line(&format!("{err} {out}"), 300)
+            one_line(&env.hide(&format!("{err} {out}")), 300)
         );
     }
-    reply_text(&out)
+    reply_text(&out, env)
 }
 
 /// The text of the reply: `.result` of the `claude --output-format json`
 /// envelope, or the output as is.
-pub fn reply_text(stdout: &str) -> Result<String> {
+fn reply_text(stdout: &str, env: &SettingsEnv) -> Result<String> {
     if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(stdout.trim()) {
         let envelope = o.get("type").and_then(Value::as_str) == Some("result")
             || (o.contains_key("result") && o.contains_key("session_id"));
@@ -1063,7 +1130,10 @@ pub fn reply_text(stdout: &str) -> Result<String> {
             if truthy(o.get("is_error")) {
                 bail!(
                     "the model returned an error: {}",
-                    one_line(&o.get("result").map(text_of).unwrap_or_default(), 300)
+                    one_line(
+                        &env.hide(&o.get("result").map(text_of).unwrap_or_default()),
+                        300
+                    )
                 );
             }
             let r = o.get("result").map(text_of).unwrap_or_default();
@@ -1192,10 +1262,13 @@ fn distill_chunk(
     label: &str,
     out: &mut dyn Write,
 ) -> Result<Distilled> {
+    let env = SettingsEnv::load();
+    // An error quotes the reply: then it is read again without the secrets.
+    let parse = |r: String| parse_distill_json(&r).or_else(|_| parse_distill_json(&env.hide(&r)));
     let mut last = None;
     for attempt in 1..=2 {
         let t0 = Instant::now();
-        match call_model(&s.command, prompt, s.timeout).and_then(|r| parse_distill_json(&r)) {
+        match call_model(&s.command, prompt, s.timeout, &env).and_then(parse) {
             Ok(d) => {
                 log_line(
                     home,
@@ -1898,6 +1971,7 @@ mod tests {
 
     #[test]
     fn envelopes_and_models() {
+        let reply_text = |t: &str| reply_text(t, &SettingsEnv(Vec::new()));
         assert_eq!(
             reply_text(r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"facts\":[]}","session_id":"x"}"#).unwrap(),
             "{\"facts\":[]}"
