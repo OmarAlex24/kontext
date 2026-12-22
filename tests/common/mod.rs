@@ -107,6 +107,11 @@ impl Project {
             // Never the settings of whoever runs the tests: kontext may be
             // installed there for every repo.
             .env("CLAUDE_CONFIG_DIR", self.dir.path().join("claude-user"))
+            .env("CODEX_HOME", self.dir.path().join("codex-user"))
+            .env(
+                "KONTEXT_CODEX_MACHINE_HOOKS",
+                self.dir.path().join("codex-machine.json"),
+            )
             .current_dir(self.dir.path());
         c
     }

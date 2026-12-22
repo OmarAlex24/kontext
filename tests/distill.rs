@@ -1073,3 +1073,200 @@ fn the_old_default_command_upgrades_and_a_custom_one_does_not() {
         assert_eq!(format!("claude {got}"), *custom);
     }
 }
+
+/// A `response_item` of a Codex transcript.
+fn codex(payload: Value) -> String {
+    let ts = "2026-11-03T10:00:00.000Z";
+    json!({"timestamp": ts, "type": "response_item", "payload": payload}).to_string() + "\n"
+}
+
+/// A `user` message of Codex: its blocks, and what each one is if it says so.
+fn codex_user(blocks: &[&str], kinds: Option<&[&str]>) -> String {
+    let content: Vec<Value> = blocks
+        .iter()
+        .map(|t| json!({"type": "input_text", "text": t}))
+        .collect();
+    let mut m = json!({"type": "message", "role": "user", "content": content});
+    if let Some(k) = kinds {
+        m["internal_chat_message_metadata_passthrough"] = json!({"content_item_kinds": k});
+    }
+    codex(m)
+}
+
+#[test]
+fn a_codex_chat_gives_only_what_the_human_said() {
+    let p = Project::new();
+    let fake = fake_model(&p);
+    set_distill(
+        &p,
+        &format!("sh {}", fake.join("model.sh").display()),
+        "model = \"fake-1\"",
+    );
+    reply(&fake, &model_reply());
+    let t = p.dir.path().join("rollout-1.jsonl");
+    let said = "Invoices close on the 12th";
+    let event =
+        |payload: Value| json!({"type": "event_msg", "payload": payload}).to_string() + "\n";
+    let mut s = json!({"type": "session_meta", "payload": {"id": "c-1"}}).to_string() + "\n";
+    s += &codex(json!({"type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": "INJECTED developer"}]}));
+    s += &codex_user(
+        &[
+            "# AGENTS.md instructions\nINJECTED rules",
+            "<environment_context>INJECTED",
+        ],
+        Some(&["agents_md.instructions", "environments.environment_context"]),
+    );
+    // What a block is wins over how it looks.
+    s += &codex_user(
+        &["INJECTED by a new kind", said],
+        Some(&["future.kind", "user.text"]),
+    );
+    s += &event(
+        json!({"type": "item_completed", "item": {"type": "UserMessage",
+        "content": [{"type": "text", "text": said}]}}),
+    );
+    s += &codex(json!({"type": "reasoning", "summary": [{"text": "INJECTED thought"}]}));
+    s += &codex(json!({"type": "function_call", "name": "shell",
+        "arguments": "{\"command\": \"ls invoices\"}"}));
+    s += &codex(json!({"type": "function_call_output", "output": "INJECTED output"}));
+    s += &codex(json!({"type": "custom_tool_call", "name": "exec", "input": "run()\nmore()"}));
+    s += &codex(json!({"type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "Noted."}]}));
+    s += &codex_user(
+        &["Delegated task finished. Read the result with task_status INJECTED"],
+        Some(&["user.text"]),
+    );
+    s += &(json!({"type": "compacted", "payload": {"message": "INJECTED summary"}}).to_string()
+        + "\n");
+    // Without the list, by how each block starts.
+    s += &codex_user(
+        &[
+            "<environment_context>INJECTED",
+            "<skill>INJECTED",
+            "Ana signs the contracts",
+        ],
+        None,
+    );
+    fs::write(&t, &s).unwrap();
+    let ts = t.to_str().unwrap();
+
+    p.kontext_ok(&["distill", "--transcript", ts]);
+    let sent = calls(&fake).remove(0);
+    assert!(!sent.contains("INJECTED"), "{sent}");
+    assert_eq!(sent.matches(said).count(), 1, "{sent}");
+    assert_eq!(sent.matches("### user (2026-11-03").count(), 2, "{sent}");
+    for line in [
+        "Ana signs the contracts",
+        "[tool shell: ls invoices]",
+        "[tool exec: run() more()]",
+        "Noted.",
+    ] {
+        assert!(sent.contains(line), "{line}: {sent}");
+    }
+
+    // The chat goes on: only what is new is read.
+    let more = codex_user(&["Refunds take 10 days"], Some(&["user.text"]));
+    fs::write(&t, s.clone() + &more).unwrap();
+    let out = p.kontext_ok(&["distill", "--transcript", ts]);
+    let bytes = format!("bytes: {} → {} (1 new", s.len(), s.len() + more.len());
+    assert!(out.contains(&bytes), "{out}");
+    let sent = calls(&fake).remove(1);
+    assert!(sent.contains("Refunds take 10 days") && !sent.contains(said));
+}
+
+/// Codex does not give its hooks the `env` of Claude Code's settings.
+#[test]
+fn the_model_gets_the_env_of_the_claude_settings_and_no_log_does() {
+    let p = Project::new();
+    let user = p.dir.path().join("user");
+    let settings = user.join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let env = json!({"env": {
+        "ANTHROPIC_BASE_URL": "https://settings.invented",
+        "ANTHROPIC_AUTH_TOKEN": "invented-tok-7",
+        "INVENTED_NUMBER": 30000,
+        "INVENTED_FLAG": true,
+        "INVENTED_LIST": ["x"],
+        "INVENTED_NUL": "a\u{0}b",
+        "INVENTED-NAME": "x",
+        "1INVENTED": "x",
+        "CLAUDE_CODE_SESSION_ID": "x",
+        "KONTEXT_DISTILL_PENDING": "x",
+        "KONTEXT_DISTILL_DISABLE": "x",
+    }});
+    fs::write(&settings, env.to_string()).unwrap();
+    let t = transcript(&p);
+    let script = p.dir.path().join("model.sh");
+    set_distill(&p, &format!("sh {}", script.display()), "");
+    let distill = |model: &str| {
+        fs::write(&script, format!("cat >/dev/null; {model}\n")).unwrap();
+        let out = p
+            .cmd(&["distill", "--transcript", t.to_str().unwrap()])
+            .env("HOME", &user)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .env("ANTHROPIC_BASE_URL", "https://environment.invented")
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+
+    // However it fails, what it printed is told without the value, also when
+    // the message is cut in the middle of it.
+    let long = "x".repeat(290);
+    for model in [
+        "echo \"denied: $ANTHROPIC_AUTH_TOKEN\" >&2; exit 1".to_string(),
+        format!("echo \"{long} $ANTHROPIC_AUTH_TOKEN\" >&2; exit 1"),
+        r#"printf '{"type":"result","is_error":true,"result":"denied: %s"}' "$ANTHROPIC_AUTH_TOKEN""#
+            .to_string(),
+        "echo \"denied: $ANTHROPIC_AUTH_TOKEN\"".to_string(),
+        "echo \"{denied: $ANTHROPIC_AUTH_TOKEN}\"".to_string(),
+    ] {
+        let (ok, out) = distill(&model);
+        assert!(!ok && !out.contains("invented-"), "{model}: {out}");
+        assert!(out.contains("denied: [REDACTED:env]") || out.contains("xxx"), "{out}");
+    }
+    let log = fs::read_to_string(p.home.join(".kontext/distill.log")).unwrap();
+    assert!(
+        log.contains("[REDACTED:env]") && !log.contains("invented-"),
+        "{log}"
+    );
+
+    let seen = p.dir.path().join("env.txt");
+    let dump = format!("env > {}; echo '{{}}'", seen.display());
+    let (ok, out) = distill(&dump);
+    assert!(ok, "{out}");
+    let env = fs::read_to_string(&seen).unwrap();
+    let get = |k: &str| env.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
+    assert_eq!(get("ANTHROPIC_AUTH_TOKEN"), Some("invented-tok-7"));
+    assert_eq!(
+        get("ANTHROPIC_BASE_URL"),
+        Some("https://environment.invented")
+    );
+    assert_eq!(get("INVENTED_NUMBER"), Some("30000"));
+    assert_eq!(get("INVENTED_FLAG"), Some("true"));
+    assert_eq!(get("KONTEXT_DISTILL_DISABLE"), Some("1"));
+    for k in [
+        "INVENTED_LIST",
+        "INVENTED_NUL",
+        "INVENTED-NAME",
+        "1INVENTED",
+        "CLAUDE_CODE_SESSION_ID",
+        "KONTEXT_DISTILL_PENDING",
+    ] {
+        assert_eq!(get(k), None, "{k}");
+    }
+
+    // Settings that cannot be read change nothing.
+    fs::write(&settings, "{ not json").unwrap();
+    let more = fs::read_to_string(&t).unwrap() + &line("user", "Go on", "2026-11-03T11:00:00Z");
+    fs::write(&t, more).unwrap();
+    assert!(distill(&dump).0);
+    assert!(
+        !fs::read_to_string(&seen)
+            .unwrap()
+            .contains("invented-tok-7")
+    );
+}

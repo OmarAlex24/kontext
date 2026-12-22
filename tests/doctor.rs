@@ -60,6 +60,7 @@ impl Setup {
             .env("HOME", self.root().join("h"))
             .env("KONTEXT_CONFIG_DIR", self.config())
             .env("CLAUDE_CONFIG_DIR", self.root().join("claude"))
+            .env("CODEX_HOME", self.root().join("codex"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("KONTEXT_PROJECT")
             .env_remove("KONTEXT_ACTOR")
@@ -843,4 +844,41 @@ fn a_tracked_kontext_toml_gives_worktrees_their_role() {
         ),
         "{v:#}"
     );
+}
+
+#[test]
+fn codex_hooks_without_an_approval_are_a_note() {
+    let s = bare();
+    let codex = s.root().join("codex");
+    fs::create_dir_all(&codex).unwrap();
+    let noted = || {
+        let (_, v) = s.doctor(&s.bin(), &s.path_with(&[]));
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["level"] == "note" && c["message"].to_string().contains("not approved"))
+    };
+    let hooks = codex.join("hooks.json");
+    let theirs = r#"{"hooks": [{"type": "command", "command": "/opt/notes start"}]}"#;
+    fs::write(
+        &hooks,
+        format!(r#"{{"hooks": {{"SessionStart": [{theirs}]}}}}"#),
+    )
+    .unwrap();
+    assert!(!noted(), "no hook of kontext's");
+
+    let ours = r#"{"hooks": [{"type": "command", "command": "/opt/kontext hook session-start"}]}"#;
+    let both = format!(r#"{{"hooks": {{"SessionStart": [{theirs}, {ours}]}}}}"#);
+    fs::write(&hooks, both).unwrap();
+    assert!(noted(), "no config.toml");
+    let approve = |group: usize| {
+        let key = format!("{}:session_start:{group}:0", hooks.display());
+        let text = format!("[hooks.state.\"{key}\"]\ntrusted_hash = \"sha256:0\"\n");
+        fs::write(codex.join("config.toml"), text).unwrap();
+    };
+    approve(0);
+    assert!(noted(), "only the other tool's is approved");
+    approve(1);
+    assert!(!noted());
 }

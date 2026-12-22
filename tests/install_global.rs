@@ -258,3 +258,107 @@ fn a_repo_only_gets_its_link_and_loses_its_old_copies() {
     let again = ok(p.cmd(&["install"]).current_dir(&new));
     assert!(again.contains("nothing to change"), "{again}");
 }
+
+/// The command of each hook of `event` in Codex's `hooks.json`, by position.
+fn codex_commands(file: &Path, event: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    let groups = v["hooks"][event].as_array().cloned().unwrap_or_default();
+    groups
+        .iter()
+        .flat_map(|g| g["hooks"].as_array().unwrap())
+        .map(|h| h["command"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn codex_gets_the_hooks_after_the_ones_it_already_has() {
+    let p = Project::new();
+    let install = |more: &[&str]| {
+        let args = [&["install", "--global"], more].concat();
+        ok(&mut at(&p, p.dir.path(), &args))
+    };
+    // No Codex on this machine: nothing about it.
+    let out = install(&[]);
+    assert!(!out.contains("Codex"), "{out}");
+    let codex = p.dir.path().join("codex-user");
+    assert!(!codex.exists());
+
+    fs::create_dir_all(&codex).unwrap();
+    let file = codex.join("hooks.json");
+    let theirs = r#"{"description": "mine", "hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": "/opt/bell ring"}]}],
+        "SessionStart": [
+            {"matcher": "startup", "hooks": [{"type": "command", "command": "/opt/notes start"}]},
+            {"hooks": [{"type": "command", "command": "/opt/clock in"}]}
+        ]}}"#;
+    fs::write(&file, theirs).unwrap();
+    let out = install(&["--dry-run"]);
+    assert!(out.contains("hooks.json (changed)"), "{out}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+
+    let out = install(&[]);
+    assert_eq!(out.matches("/hooks in Codex").count(), 1, "{out}");
+    let text = fs::read_to_string(&file).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let before: serde_json::Value = serde_json::from_str(theirs).unwrap();
+    assert_eq!(v["hooks"]["Stop"], before["hooks"]["Stop"]);
+    for i in [0, 1] {
+        let at = |v: &serde_json::Value| v["hooks"]["SessionStart"][i].clone();
+        assert_eq!(at(&v), at(&before));
+    }
+    let start = &v["hooks"]["SessionStart"][2]["hooks"][0];
+    assert_eq!(start["additionalContextLimit"], 4000);
+    assert_eq!(v["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 3);
+    assert_eq!(codex_commands(&file, "PreCompact").len(), 1);
+    assert!(!text.contains("Bash(kontext"), "{text}");
+
+    let out = install(&[]);
+    assert!(
+        out.contains("up to date") && !out.contains("/hooks in Codex"),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+    // Another binary, with a hook of someone else's added after ours: the path
+    // changes where it is.
+    let ours = codex_commands(&file, "SessionStart")[2].clone();
+    let mut moved = v.clone();
+    let groups = moved["hooks"]["SessionStart"].as_array_mut().unwrap();
+    groups[2]["hooks"][0]["command"] = "/old/kontext hook session-start".into();
+    groups.push(serde_json::json!({"hooks": [{"type": "command", "command": "/opt/last"}]}));
+    fs::write(&file, moved.to_string()).unwrap();
+    install(&[]);
+    assert_eq!(
+        codex_commands(&file, "SessionStart"),
+        ["/opt/notes start", "/opt/clock in", &ours, "/opt/last"]
+    );
+}
+
+#[test]
+fn codex_hooks_that_cannot_be_read_or_are_the_machines_stay_as_they_are() {
+    let p = Project::new();
+    let codex = p.dir.path().join("codex-user");
+    fs::create_dir_all(&codex).unwrap();
+    let file = codex.join("hooks.json");
+    for broken in ["{ not json", "[]", r#"{"hooks": {"SessionEnd": 3}}"#] {
+        fs::write(&file, broken).unwrap();
+        let out = ok(&mut at(&p, p.dir.path(), &["install", "--global"]));
+        assert!(out.contains("Codex gets no kontext hooks"), "{out}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+        assert_eq!(events(&user(&p).join("settings.json")).len(), 3);
+    }
+
+    fs::remove_file(&file).unwrap();
+    let machine = p.dir.path().join("codex-machine.json");
+    let hook = |cmd: &str| {
+        serde_json::json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+            .to_string()
+    };
+    fs::write(&machine, hook("/usr/bin/kontext hook session-start")).unwrap();
+    ok(&mut at(&p, p.dir.path(), &["install", "--global"]));
+    assert!(!file.exists());
+    // Someone else's machine hook does not count.
+    fs::write(&machine, hook("/usr/bin/other hook session-start")).unwrap();
+    ok(&mut at(&p, p.dir.path(), &["install", "--global"]));
+    assert_eq!(codex_commands(&file, "SessionStart").len(), 1);
+}
