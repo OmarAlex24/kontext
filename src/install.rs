@@ -994,8 +994,7 @@ pub fn plan(o: &Options) -> Result<Plan> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "repo".into());
-            let remote =
-                git_out(o.repo, &["remote", "get-url", "origin"]).map(|r| normalize_remote(&r));
+            let remote = crate::git::remote_url(o.repo).map(|r| normalize_remote(&r));
             let after = with_repo(&text, &project, &name, remote.as_deref())?;
             plan.changes.push(Change {
                 path: ptoml,

@@ -851,6 +851,7 @@ fn notes_a_binary_in_a_cargo_build_directory() {
             .args(&a)
             .current_dir(&r)
             .env("KONTEXT_CONFIG_DIR", &p.config)
+            .env("CLAUDE_CONFIG_DIR", p.dir.path().join("claude-user"))
             .env("KONTEXT_PROJECT", "demo")
             .output()
             .unwrap();
