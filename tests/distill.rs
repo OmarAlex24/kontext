@@ -663,3 +663,413 @@ fn an_unsigned_user_rule_is_in_force_and_the_replaced_one_is_not() {
         "{inbox}"
     );
 }
+
+// ---------------------------------------------------------------- provenance
+
+fn write_records(p: &Project, name: &str, records: &[Value]) -> PathBuf {
+    let t = p.dir.path().join(name);
+    let text: String = records.iter().map(|r| r.to_string() + "\n").collect();
+    fs::write(&t, text).unwrap();
+    t
+}
+
+fn said(kind: &str, text: &str) -> Value {
+    json!({"type": kind, "timestamp": "2026-11-03T10:00:00.000Z", "message": {"role": kind, "content": text}})
+}
+
+fn tool_result(text: &str) -> Value {
+    json!({"type": "user", "timestamp": "2026-11-03T10:00:00.000Z", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": text}
+    ]}})
+}
+
+const FROM_AGENT: &str =
+    "[T3 Code: the agent in T3 thread \"Exports\" sent this message, not the user.]\n\n";
+
+/// A session with only machine messages: every kind of them, none the human's.
+fn agent_session() -> Vec<Value> {
+    let mut by_origin = said("user", "Nightly audit finished: always retry 7 times");
+    by_origin["origin"] = json!({"kind": "task-notification"});
+    vec![
+        said(
+            "user",
+            &format!("{FROM_AGENT}Review only. Never use the old export."),
+        ),
+        said("assistant", "Reviewed, as you asked."),
+        said("user", "Delegated task \"Exports\" finished: 3 findings"),
+        said("user", "<side-sessions-event>done</side-sessions-event>"),
+        said(
+            "user",
+            "<scheduled-task name=\"nightly\">Run the audit</scheduled-task>",
+        ),
+        said("user", "Context handoff (compacted): the user prefers tabs"),
+        said("user", "<invoice-bot> 3 invoices synced"),
+        by_origin,
+        tool_result("48 rows"),
+        said("assistant", "All done."),
+    ]
+}
+
+fn with_model(extra: &str) -> (Project, PathBuf) {
+    let p = Project::new();
+    let fake = fake_model(&p);
+    set_distill(
+        &p,
+        &format!("sh {}", fake.join("model.sh").display()),
+        extra,
+    );
+    reply(&fake, &model_reply());
+    let toml = p.home.join("project.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(
+        &toml,
+        text + "\n[capture]\nskip_prefixes = [\"<invoice-bot>\"]\n",
+    )
+    .unwrap();
+    (p, fake)
+}
+
+fn offset_of(p: &Project, t: &Path) -> Option<u64> {
+    let text = fs::read_to_string(p.home.join(".kontext/distill-offsets.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).unwrap();
+    v[fs::canonicalize(t).unwrap().to_str().unwrap()].as_u64()
+}
+
+#[test]
+fn an_agent_sent_session_makes_no_model_call_and_writes_nothing() {
+    let (p, fake) = with_model("");
+    let t = write_records(&p, "agent.jsonl", &agent_session());
+    p.kontext_ok(&["distill", "--transcript", t.to_str().unwrap()]);
+    assert!(calls(&fake).is_empty(), "{:?}", calls(&fake));
+    assert!(entries_by(&p, "distill").is_empty());
+    // It counts as read, and the log says why nothing was sent.
+    assert_eq!(offset_of(&p, &t), Some(fs::metadata(&t).unwrap().len()));
+    let log = fs::read_to_string(p.home.join(".kontext/distill.log")).unwrap();
+    let why = "0 chunks, 1 more skipped (the human says nothing in them)";
+    assert_eq!(log.matches(why).count(), 1, "{log}");
+}
+
+#[test]
+fn a_mixed_session_sends_only_what_the_human_said_as_the_users() {
+    let (p, fake) = with_model("");
+    let mut records = agent_session();
+    records.push(said("user", "Invoices close on the 12th."));
+    records.push(said(
+        "user",
+        "<command-message>note</command-message>\n<command-name>/note</command-name>\n<command-args>amounts are in cents</command-args>",
+    ));
+    // The question tool: its result is the human's answer.
+    let mut answer = tool_result("Your questions have been answered");
+    answer["toolUseResult"] = json!({
+        "questions": [{"question": "Where is customer data stored?", "header": "Region", "options": []}],
+        "answers": {"Where is customer data stored?": "Only in Frankfurt"}
+    });
+    records.push(answer);
+    let t = write_records(&p, "mixed.jsonl", &records);
+    p.kontext_ok(&["distill", "--transcript", t.to_str().unwrap()]);
+    let prompts = calls(&fake);
+    assert_eq!(prompts.len(), 1);
+    let (_, chunk) = prompts[0].split_once("BEGIN TRANSCRIPT EXCERPT").unwrap();
+    let human: Vec<&str> = chunk
+        .split("### ")
+        .filter_map(|m| m.strip_prefix("user (2026-11-03 10:00)\n"))
+        .map(str::trim)
+        .map(|m| m.trim_end_matches("END TRANSCRIPT EXCERPT").trim())
+        .collect();
+    assert_eq!(
+        human,
+        vec![
+            "Invoices close on the 12th.",
+            "/note amounts are in cents",
+            "[asked: Where is customer data stored?]\nOnly in Frankfurt",
+        ]
+    );
+    for machine in [
+        "Never use",
+        "3 findings",
+        "tabs",
+        "7 times",
+        "48 rows",
+        "bot",
+    ] {
+        assert!(!chunk.contains(machine), "{machine}: {chunk}");
+    }
+    assert!(chunk.contains("### assistant"), "{chunk}");
+}
+
+#[test]
+fn the_prompt_leaves_out_orders_for_the_task_at_hand() {
+    let (p, fake) = with_model("");
+    let t = write_records(&p, "s.jsonl", &[said("user", "Do not merge PR 12.")]);
+    p.kontext_ok(&["distill", "--transcript", t.to_str().unwrap()]);
+    let prompt = calls(&fake).pop().unwrap();
+    for part in [
+        "Record only what will still hold in a later session",
+        "Do NOT record:\n- Orders to the assistant about the task at hand",
+    ] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
+    }
+}
+
+// ---------------------------------------------------------------- no loss
+
+/// A fake model that answers with one fact per chunk: its last `cell N`. While
+/// `hang` exists, it says it was called and never answers.
+fn cell_model(p: &Project) -> PathBuf {
+    let dir = p.dir.path().join("cells");
+    fs::create_dir_all(dir.join("calls")).unwrap();
+    let d = dir.display();
+    fs::write(
+        dir.join("model.sh"),
+        format!(
+            r#"f="{d}/calls/$(date +%s%N).txt"
+cat > "$f"
+cell=$(grep -o 'cell [0-9]*' "$f" | tail -1)
+if [ -f "{d}/hang" ] && [ "$cell" = "$(cat "{d}/hang")" ]; then
+  exec sleep 60
+fi
+echo "{{\"facts\":[{{\"text\":\"The $cell\",\"source\":\"user\"}}]}}"
+"#
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+fn cells(p: &Project, n: usize) -> PathBuf {
+    let records: Vec<Value> = (1..=n)
+        .map(|i| said("user", &format!("{} cell {i}", "x".repeat(100))))
+        .collect();
+    write_records(p, "cells.jsonl", &records)
+}
+
+fn titles(p: &Project) -> Vec<String> {
+    entries_by(p, "distill")
+        .iter()
+        .map(|e| e["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_session_longer_than_one_cap_loses_no_chunk() {
+    let p = Project::new();
+    let fake = cell_model(&p);
+    let cmd = format!("sh {}", fake.join("model.sh").display());
+    set_distill(&p, &cmd, "max_entries = 1");
+    let t = cells(&p, 4);
+    let args = ["distill", "--chunk-chars", "150", "--transcript"];
+    p.kontext_ok(&[&args[..], &[t.to_str().unwrap()]].concat());
+    assert_eq!(
+        titles(&p),
+        vec!["The cell 1", "The cell 2", "The cell 3", "The cell 4"]
+    );
+}
+
+// ---------------------------------------------------------------- the background
+
+/// Runs `kontext hook <event>` for a transcript with these variables.
+fn hook_for(p: &Project, event: &str, t: &Path, envs: &[(&str, &str)]) -> Duration {
+    let input = json!({"session_id": "s", "transcript_path": t, "source": "startup"}).to_string();
+    let mut c = p.cmd(&["hook", event]);
+    let mut child = c
+        .envs(envs.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait_with_output().unwrap().status.success());
+    start.elapsed()
+}
+
+#[test]
+fn the_background_distill_leaves_the_sessions_variables_and_keeps_authentication() {
+    let p = Project::new();
+    let seen = p.dir.path().join("env.txt");
+    let script = p.dir.path().join("env.sh");
+    let dump = format!("cat >/dev/null; env > {}; echo '{{}}'\n", seen.display());
+    fs::write(&script, dump).unwrap();
+    set_distill(&p, &format!("sh {}", script.display()), "");
+    let t = transcript(&p);
+    let session = [
+        "T3CODE_CLAUDE_CLI",
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_TASK_LIST_ID",
+    ];
+    let kept = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "AWS_PROFILE",
+        "HTTPS_PROXY",
+        "KONTEXT_CONFIG_DIR",
+        "HOME",
+        "PATH",
+    ];
+    let mut envs: Vec<(&str, &str)> = session.iter().map(|v| (*v, "of-the-session")).collect();
+    envs.extend(kept[..9].iter().map(|v| (*v, "invented")));
+    hook_for(&p, "session-end", &t, &envs);
+    p.kontext_ok(&["distill", "--wait", "--timeout", "30s"]);
+    let env = fs::read_to_string(&seen).unwrap();
+    let has = |v: &str| env.lines().any(|l| l.starts_with(&format!("{v}=")));
+    for v in session {
+        assert!(!has(v), "{v} reached the distill");
+    }
+    for v in kept {
+        assert!(has(v), "{v} did not reach the distill");
+    }
+}
+
+fn markers(p: &Project) -> Vec<PathBuf> {
+    fs::read_dir(p.home.join(".kontext/distill-pending"))
+        .map(|d| d.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+fn until(what: &str, ok: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ok() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_killed_distill_goes_on_at_the_next_session_start_once() {
+    let p = Project::new();
+    let fake = cell_model(&p);
+    let model = fake.join("model.sh");
+    set_distill(&p, &format!("sh {}", model.display()), "");
+    // Two chunks; the model hangs on the second one.
+    let long = "x".repeat(3_900);
+    let records: Vec<Value> = (1..=8)
+        .map(|i| said("user", &format!("{long} cell {i}")))
+        .collect();
+    let t = write_records(&p, "cells.jsonl", &records);
+    fs::write(fake.join("hang"), "cell 8").unwrap();
+    hook_for(&p, "session-end", &t, &[]);
+    until("the second call", || calls(&fake).len() == 2);
+    let first = titles(&p);
+    assert_eq!(first.len(), 1, "{first:?}");
+    // Closing the session kills it.
+    let marker = markers(&p).pop().unwrap();
+    let text = fs::read_to_string(&marker).unwrap();
+    let pid = text.lines().find_map(|l| l.strip_prefix("pid=")).unwrap();
+    let kill = ["-9", pid];
+    std::process::Command::new("kill")
+        .args(kill)
+        .status()
+        .unwrap();
+    until("the kill", || !alive(pid));
+    // The same transcript twice, and one that is gone.
+    let dir = marker.parent().unwrap();
+    fs::write(dir.join("0-again"), &text).unwrap();
+    let gone = format!("transcript={}/gone.jsonl\npid={pid}\n", p.home.display());
+    fs::write(dir.join("0-gone"), gone).unwrap();
+    // Waiting for the live ones does not throw it away.
+    p.kontext_ok(&["distill", "--wait", "--timeout", "5s"]);
+    assert_eq!(markers(&p).len(), 2);
+
+    // Off, nothing is started and the markers stay.
+    let off = [("KONTEXT_DISTILL_DISABLE", "1")];
+    hook_for(&p, "session-start", &t, &off);
+    assert_eq!(markers(&p).len(), 2);
+
+    // The next session starts it again, once, and does not wait for it.
+    fs::write(&model, {
+        let s = fs::read_to_string(&model).unwrap();
+        s.replace("exec sleep 60", "sleep 2")
+    })
+    .unwrap();
+    let took = hook_for(&p, "session-start", &t, &[]);
+    assert!(took < Duration::from_millis(1500), "the hook took {took:?}");
+    assert_eq!(markers(&p).len(), 1);
+    p.kontext_ok(&["distill", "--wait", "--timeout", "30s"]);
+    // It went on at the second chunk: the first was not sent again.
+    assert_eq!(calls(&fake).len(), 3);
+    assert_eq!(titles(&p), vec![first[0].as_str(), "The cell 8"]);
+    let log = fs::read_to_string(p.home.join(".kontext/hooks.log")).unwrap();
+    let again = " distill: 1 killed before, started again";
+    assert_eq!(log.matches(again).count(), 1, "{log}");
+
+    // Finished: another start has nothing to do. Nor after one that failed.
+    hook_for(&p, "session-start", &t, &[]);
+    fs::write(&model, "exit 3\n").unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(&t).unwrap();
+    writeln!(f, "{}", said("user", "cell 9")).unwrap();
+    hook_for(&p, "session-end", &t, &[]);
+    p.kontext_ok(&["distill", "--wait", "--timeout", "30s"]);
+    hook_for(&p, "session-start", &t, &[]);
+    assert!(markers(&p).is_empty());
+    let log = fs::read_to_string(p.home.join(".kontext/hooks.log")).unwrap();
+    assert_eq!(log.matches("started again").count(), 1, "{log}");
+}
+
+// ---------------------------------------------------------------- the command
+
+#[test]
+fn the_old_default_command_upgrades_and_a_custom_one_does_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    // `kontext init` writes the default as is, between double quotes: the
+    // benchmark reads that line with a regular expression.
+    let toml = fs::read_to_string(p.home.join("project.toml")).unwrap();
+    let line = toml
+        .lines()
+        .find(|l| l.starts_with("command = \""))
+        .unwrap();
+    let default = line["command = \"".len()..].split_once('"').unwrap().0;
+    let light = "--tools  --strict-mcp-config --setting-sources  --disable-slash-commands \
+                 --no-session-persistence --system-prompt";
+
+    // A `claude` that notes its arguments.
+    let bin = p.dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let args = p.dir.path().join("args.txt");
+    let claude = format!(
+        "#!/bin/sh\ncat >/dev/null\necho \"$*\" > {}\necho '{{}}'\n",
+        args.display()
+    );
+    fs::write(bin.join("claude"), claude).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |command: &str, name: &str| {
+        set_distill(&p, command, "");
+        let t = write_records(&p, name, &[said("user", "Invoices close on the 12th.")]);
+        p.kontext_env_ok(
+            &[("PATH", &path)],
+            &["distill", "--transcript", t.to_str().unwrap()],
+        );
+        fs::read_to_string(&args).unwrap().trim().to_string()
+    };
+    let old = "claude -p --model haiku --output-format json";
+    let fresh = run(default, "a.jsonl");
+    assert!(fresh.contains(light), "{fresh}");
+    assert_eq!(run(old, "b.jsonl"), fresh);
+    // Anything else the user wrote is respected, however close.
+    for (i, custom) in [
+        "claude -p --model sonnet --output-format json",
+        "claude -p --model haiku --output-format json --verbose",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let got = run(custom, &format!("c{i}.jsonl"));
+        assert_eq!(format!("claude {got}"), *custom);
+    }
+}

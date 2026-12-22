@@ -6,7 +6,8 @@
 //!
 //! `pre-compact` and `session-end` start `kontext distill` in the background
 //! with the transcript Claude Code sends (unless `KONTEXT_DISTILL_DISABLE` or
-//! `[distill] enabled = false` is set), and return right away.
+//! `[distill] enabled = false` is set), and return right away. `session-start`
+//! starts again, the same way, the ones that were killed before finishing.
 //!
 //! `user-prompt-submit`, `stop` and `session-end` run the capture
 //! ([`crate::capture`]) if `[capture] enabled = true`: the user's messages go
@@ -362,6 +363,13 @@ fn run_inner(
             }
         }
         let project = Project::load(&home)?;
+        if distill::active(&project) {
+            match distill::relaunch_dead(&home, &resolved.name, &dir) {
+                Ok(0) => {}
+                Ok(n) => note.push_str(&format!(" distill: {n} killed before, started again")),
+                Err(e) => note.push_str(&format!(" distill error: {e:#}")),
+            }
+        }
         let mut store = Store::open(&home, &resolved.writer)?;
         let role = role_for(&dir);
         let start = Start {
