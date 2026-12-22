@@ -411,7 +411,7 @@ pub struct Distill {
     /// it is taken from `--model <x>` in `command`.
     #[serde(default)]
     pub model: Option<String>,
-    /// The most entries each run writes (8).
+    /// The most entries each chunk writes (8).
     #[serde(default)]
     pub max_entries: Option<usize>,
     /// Messages longer than this (a pasted document) are cut before they are
@@ -488,7 +488,7 @@ pm = 9000
 coordinator = 9000
 
 [distill]
-command = "claude -p --model haiku --output-format json"   # receives the prompt on stdin
+command = "{command}"   # receives the prompt on stdin
 enabled = true
 
 # Capture: kontext writes each message you send to the pm session, verbatim,
@@ -513,6 +513,7 @@ lease = "2h"
 "#,
             name = toml::Value::from(name),
             owner = toml::Value::from(owner),
+            command = crate::distill::DEFAULT_COMMAND,
         )
     }
 }

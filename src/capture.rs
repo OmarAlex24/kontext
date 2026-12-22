@@ -85,7 +85,12 @@ pub const MACHINE_PREFIXES: &[&str] = &[
     // message: the reports of delegated agents and the updates of the pull
     // requests it watches. On a real project they were 4 of every 5 turns.
     "Delegated task node:",
+    "Delegated task \"",
     "Update on pull request #",
+    "[T3 Code: the agent in T3 thread",
+    "<side-sessions-event>",
+    "<scheduled-task",
+    "Context handoff (",
     // Claude Code's fixed wrapper for a message another session sends.
     "Another Claude session sent a message:",
 ];
@@ -254,6 +259,35 @@ pub fn skip_reason(prompt: &str, extra: &[String]) -> Option<Skip> {
         return Some(Skip::SlashCommand);
     }
     None
+}
+
+/// A slash command as the transcript keeps it. What the human typed after it is
+/// only here; one the model runs is an `isMeta` entry instead.
+static TYPED_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?s)^(?:<command-message>.*?</command-message>\s*)?<command-name>(/[^<]*)</command-name>.*?<command-args>(.*?)</command-args>.*$",
+    )
+    .unwrap()
+});
+
+/// What the human said in a `user` entry of a transcript: their answers to the
+/// question tool, each under its question, or what they typed. `None` if a
+/// machine wrote it: another `origin.kind`, or [`skip_reason`]. A `human`
+/// origin, or none, proves nothing: agents' messages carry them too.
+pub fn human_text(rec: &Value, extra: &[String]) -> Option<String> {
+    let sender = rec.get("origin").and_then(|o| o.get("kind"));
+    if sender.and_then(Value::as_str).is_some_and(|k| k != "human") {
+        return None;
+    }
+    if let Some(a) = answered(rec) {
+        let said = a.pairs.iter().map(|(q, a)| format!("[asked: {q}]\n{a}"));
+        return Some(said.collect::<Vec<_>>().join("\n"));
+    }
+    let text = distill::text_blocks(rec);
+    let text = TYPED_COMMAND.replace(&text, "$1 $2");
+    skip_reason(&text, extra)
+        .is_none()
+        .then(|| text.into_owned())
 }
 
 /// The lines of an assistant message that ask something (they contain `?`),
@@ -1217,6 +1251,48 @@ mod tests {
             Some(Skip::Configured("<invoice-bot>".into()))
         );
         assert_eq!(skip_reason("any text", &extra), None);
+    }
+
+    #[test]
+    fn human_text_is_only_what_the_human_said() {
+        let said = |v: Value| human_text(&v, &["<invoice-bot>".to_string()]);
+        let typed = |t: &str| json!({"type": "user", "message": {"content": t}});
+        assert_eq!(
+            said(typed("Close on the 12th")).as_deref(),
+            Some("Close on the 12th")
+        );
+        for machine in [
+            "[T3 Code: the agent in T3 thread \"Exports\" sent this message, not the user.]\n\nDo it",
+            "Delegated task \"Exports\" finished",
+            "<side-sessions-event>x</side-sessions-event>",
+            "<scheduled-task name=\"nightly\">x</scheduled-task>",
+            "Context handoff (compacted): x",
+            "<invoice-bot> 3 invoices synced",
+            "/clear",
+        ] {
+            assert_eq!(said(typed(machine)), None, "{machine}");
+        }
+        // Another sender in `origin` is a machine; `human` proves nothing.
+        let from = |kind: &str, t: &str| {
+            let mut v = typed(t);
+            v["origin"] = json!({"kind": kind});
+            v
+        };
+        assert_eq!(said(from("task-notification", "Build done")), None);
+        assert_eq!(said(from("human", "Delegated task \"x\" finished")), None);
+        assert_eq!(said(from("human", "Go")).as_deref(), Some("Go"));
+        // What the human typed after a slash command, in either order of the tags.
+        for command in [
+            "<command-message>note</command-message>\n<command-name>/note</command-name>\n<command-args>close on the 12th</command-args>",
+            "<command-name>/note</command-name>\n<command-message>note</command-message>\n<command-args>close on the 12th</command-args>",
+        ] {
+            assert_eq!(
+                said(typed(command)).as_deref(),
+                Some("/note close on the 12th")
+            );
+        }
+        let bare = "<command-name>/clear</command-name>\n<command-args></command-args>";
+        assert_eq!(said(typed(bare)), None);
     }
 
     #[test]
