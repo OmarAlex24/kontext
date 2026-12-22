@@ -1,6 +1,6 @@
 ---
 name: kontext-plan-checker
-description: Checks a kontext plan before the owner signs it, so a new PM chat can run it from the ledger alone. Records in kontext the paths each epic touches, the dependencies nobody wrote, and how each pair of same-wave epics with overlapping paths is settled, each with its why; reports features without a why and ideas not placed. The planning chat launches it as the kontext-orchestrate skill says (phase 0), right before the signature.
+description: Checks a kontext plan before the owner signs it and records each epic's paths, missing dependencies and overlaps, with their why. The planning chat launches it right before the signature, as the kontext-orchestrate skill says.
 tools: Read, Grep, Glob, Bash
 model: opus
 ---

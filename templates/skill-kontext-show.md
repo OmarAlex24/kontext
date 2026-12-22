@@ -1,6 +1,6 @@
 ---
 name: kontext-show
-description: Shows the human how the project is going, with the minimum worth seeing: what is waiting for them (their pending items in kontext), the problems, and screenshots of what is being built. Use it at every wave boundary, when they ask "how are we doing?", when they come back after days (the hook says how many pending items they have), or when something only they can resolve is blocking the work. It also says how to close with screenshots and when to stop asking them questions.
+description: Shows the human how the project is going (what waits for them, problems, screenshots). Use it at a wave boundary, when they ask "how are we doing?" or come back after days, when only they can unblock the work, and to close a task with a screenshot.
 ---
 
 # Showing the human how we're doing

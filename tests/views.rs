@@ -189,10 +189,11 @@ fn resume_layout() {
         "## Pending proposals (1)".into(),
         format!("- {pr} [not reviewed] Save tokenized cards from agent:distill"),
         "## Journal (last 1 of 1)".into(),
-        "## What's new since your last time (".into(),
     ] {
         assert!(out.contains(&want), "missing {want:?}:\n{out}");
     }
+    // The pm has no cursor yet: everything would be new.
+    assert!(!out.contains("## What's new"), "{out}");
     let questions = section(&out, "## Questions for pm");
     assert!(
         questions.contains(q2.as_str()) && !questions.contains(q.as_str()),
@@ -235,9 +236,8 @@ fn tiny_budget_never_drops_charter_or_goals() {
     assert!(out.contains("Recurring charge monthly") && out.contains("Refunds from the panel"));
     // The rest was cut: no journal, no why, lists with "… N more", and, as
     // it still does not fit, no titles of decisions, with a line that says so.
-    assert!(out.contains("## Journal (last 0 of 31)"), "{out}");
+    assert!(!out.contains("## Journal"), "{out}");
     assert!(!out.contains("a long reason"), "{out}");
-    assert!(out.contains("more, see `kontext standup --peek`"), "{out}");
     assert!(!out.contains("Decision 0"), "{out}");
     assert!(
         out.contains("- … 31 older decisions in force not shown. This list is partial"),

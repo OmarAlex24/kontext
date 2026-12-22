@@ -1294,6 +1294,17 @@ fn check_skills(
             Some("`kontext install --force` replaces them".into()),
         );
     }
+    if !plan.retired.is_empty() {
+        let retired: Vec<String> = plan.retired.iter().map(|p| rel(p)).collect();
+        r.note(
+            "skills",
+            format!(
+                "agent files kontext no longer installs, changed by hand: {}",
+                retired.join(", ")
+            ),
+            Some("delete them if you do not use them".into()),
+        );
+    }
 }
 
 /// Skills kept because they were changed by hand (`install::is_released_skill`).

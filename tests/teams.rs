@@ -155,7 +155,10 @@ fn brief_next_and_pm_views() {
             "the pm must not see {hidden:?}:\n{pm}"
         );
     }
-    assert!(pm.contains("from the epics' work"), "{pm}");
+    // That read moved the pm's cursor: a new task comes in as a count.
+    p.kontext_env_ok(&coord, &["task", "add", "Receipt", "--epic", "payments"]);
+    let pm = p.kontext_ok(&["resume", "--as", "pm", "--peek"]);
+    assert!(pm.contains("and 1 entry from the epics' work"), "{pm}");
     // The owner does see the facts, and their question reaches them in standup.
     let owner = p.kontext_ok(&["resume", "--as", "owner", "--peek"]);
     assert!(owner.contains("Node 20"), "{owner}");

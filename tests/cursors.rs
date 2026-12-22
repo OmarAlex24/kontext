@@ -77,8 +77,12 @@ fn peek_does_not_advance() {
     .unwrap();
     assert_eq!(v["omar@test"], 1);
     let out = p.kontext_ok(&["resume", "--as", "pm"]);
+    assert!(!out.contains("## What's new"), "{out}");
+    // With the cursor, only what came in after it.
+    p.kontext_ok(&["log", "something else"]);
+    let out = p.kontext_ok(&["resume", "--as", "pm"]);
     assert!(
-        out.contains("## What's new since your last time (0)"),
+        out.contains("## What's new since your last time (1)\n- J-"),
         "{out}"
     );
 }

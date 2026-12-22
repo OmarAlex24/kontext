@@ -3629,7 +3629,8 @@ impl Ctx<'_> {
             return Ok(ExitCode::SUCCESS);
         }
         for p in plan.apply()? {
-            println!("Wrote {}", p.display());
+            let did = if p.exists() { "Wrote" } else { "Removed" };
+            println!("{did} {}", p.display());
         }
         Ok(ExitCode::SUCCESS)
     }

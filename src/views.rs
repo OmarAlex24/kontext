@@ -499,34 +499,37 @@ pub struct ResumeOpts {
     /// Is the distill on? Then there is no need to note what the user said or
     /// the progress.
     pub distill: bool,
+    /// Does the reader have a cursor? Without one, "what's new" would be the
+    /// whole ledger again.
+    pub has_cursor: bool,
 }
 
 /// What to write and what not to when the distill is on: it already saves what
 /// the user said and the progress (in long-memory, agents spent a model turn on
 /// every `kontext propose`/`kontext log` that repeated it).
-pub const DISTILL_HINT: &str = "The kontext distill already saves on its own, when this session \
-    closes or compacts, what the user said, decided or asked, and the progress: do not run \
-    `kontext propose` or `kontext log` to repeat that. Use kontext to look things up (`kontext show \
-    <id>`, `kontext recall <topic>`), to ask the human (`kontext ask`), and for what the distill \
-    cannot take from the conversation (a finding in the code with `kontext fact --path`, or your \
-    own proposal to change a decision).";
+pub const DISTILL_HINT: &str = "The distill saves what the user says and the progress: do not \
+    repeat it with `kontext propose` or `kontext log`. You write the rest: questions (`kontext \
+    ask`), code findings (`kontext fact --path`), proposals.";
 
 /// How to invoke `kontext` so a `Bash(kontext:*)` permission in Claude Code
-/// covers it: a standalone command that starts with `kontext`. With variables
-/// in front, `export`, `cd … &&`, pipes or subshells, Claude Code asks for
-/// approval, and in a session with nobody there (`claude -p`) the command does
+/// covers it. With variables in front, `cd … &&`, pipes or subshells, Claude
+/// Code asks for approval, and with nobody there (`claude -p`) the command does
 /// not run.
 pub fn invoke_hint(writer: Option<&str>) -> String {
-    let rule = "Invoke kontext as a standalone command that starts with `kontext`: no `VAR=…` or \
-                `export` in front, no `cd … &&`, no pipes (`| head`, `| sed`) or `( … )`; that way \
-                a `Bash(kontext:*)` permission covers it and it does not wait for approval.";
-    match writer {
-        Some(w) => format!("You write as {w} (already in the environment). {rule}"),
-        None => format!(
-            "{rule} Your identity goes in the arguments: `kontext --actor agent:<your-name> --role <role> log …`."
-        ),
-    }
+    let who = match writer {
+        Some(w) => format!("You write as {w}."),
+        None => "Identity as arguments: `kontext --actor agent:<name> --role <role> …`.".into(),
+    };
+    format!(
+        "Run `kontext` bare, or `Bash(kontext:*)` does not cover it: no variables in front, no \
+         `cd … &&`, no pipes. {who}"
+    )
 }
+
+/// How to read "What the user said".
+const USER_SAID_HINT: &str = "In force even unsigned; what a line supersedes no longer applies. A \
+    signed decision wins over a user rule: raise the clash with `kontext ask`. A [proposal] still \
+    needs an owner.";
 
 /// How much is shown at each level of cutting (DESIGN §8).
 #[derive(Debug, Clone, Copy)]
@@ -538,10 +541,10 @@ struct Level {
     decision_detail: bool,
     facts: Option<usize>,
     list_cap: Option<usize>,
-    /// How many of "What the user said" (the most recent).
+    /// How many of "What the user said" (the most recent; `None`: all).
     user_cap: Option<usize>,
-    /// The last cut, only when everything above is not enough: how many of
-    /// the decisions in force are listed (`None`: all of them).
+    /// The last cut: how many of the decisions in force are listed (`None`:
+    /// all of them).
     decisions: Option<DecisionCut>,
 }
 
@@ -561,6 +564,9 @@ const JOURNAL_N: usize = 10;
 const FACTS_N: usize = 15;
 const LIST_CAP: usize = 5;
 const NEW_N: usize = 30;
+/// The decisions in force are cut only when fewer than this many of the
+/// user's lines would fit next to all of them.
+const USER_MIN: usize = 15;
 
 /// Did the user say it? (`fields.origin = "user"`, the distill marks it.)
 pub(crate) fn from_user(e: &Entry) -> bool {
@@ -700,9 +706,6 @@ pub(crate) fn charter_lines(st: &State) -> Vec<String> {
 pub(crate) fn goal_lines(st: &State) -> Vec<String> {
     let goals = st.goals();
     let mut l = vec![format!("## Goals ({})", goals.len())];
-    if goals.is_empty() {
-        l.push("- (none)".into());
-    }
     for g in goals {
         let mark = if st.status_of(&g.id) == Some(Status::Unsigned) {
             " [unsigned]"
@@ -762,9 +765,6 @@ pub(crate) fn largest_fitting(
 pub(crate) fn decision_lines(st: &State, detail: bool, cut: Option<DecisionCut>) -> Vec<String> {
     let mut law = st.law();
     let mut l = vec![format!("## Decisions in force ({})", law.len())];
-    if law.is_empty() {
-        l.push("- (none)".into());
-    }
     // The newest stay: `law` is in ledger order.
     if let Some(cut) = cut {
         let hidden: Vec<&Entry> = law.drain(..law.len().saturating_sub(cut.shown)).collect();
@@ -852,64 +852,46 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
     } else {
         "Agents"
     };
-    if o.distill {
-        l.push(format!(
-            "{DISTILL_HINT} {others} do not decide. What the user said applies even when unsigned; \
-             what was superseded no longer applies."
-        ));
+    let save = if o.distill {
+        DISTILL_HINT
     } else {
-        l.push(format!(
-            "The conversation is disposable: what is not in kontext is lost. {others} propose \
-             (`kontext propose`), they do not decide. What the user said applies even when unsigned; \
-             what was superseded no longer applies. Details of any id: `kontext show <id>`."
-        ));
-    }
+        "The conversation is disposable: what is not in kontext is lost. Propose with `kontext \
+         propose`, log progress with `kontext log`."
+    };
+    l.push(format!(
+        "{save} {others} do not decide. Any id: `kontext show <id>`."
+    ));
     l.push(invoke_hint(o.writer.as_deref()));
-    l.push(String::new());
-    l.extend(charter_lines(st));
-    l.push(String::new());
-    l.extend(goal_lines(st));
-    l.push(String::new());
-    l.extend(decision_lines(st, lv.decision_detail, lv.decisions));
-    l.push(String::new());
-    l.extend(crate::board::epic_lines(st));
     // The pm sees one line per epic, not the tasks or facts of the epics
     // (DESIGN §8).
     let pm = o.role == "pm";
+    if pm || st.charter().or_else(|| st.latest_charter()).is_some() {
+        section(&mut l, charter_lines(st));
+    }
+    section(&mut l, goal_lines(st));
+    section(&mut l, decision_lines(st, lv.decision_detail, lv.decisions));
+    section(&mut l, crate::board::epic_lines(st));
 
     let said = user_said(st);
     if !said.is_empty() {
-        l.push(String::new());
-        l.push(format!("## What the user said ({})", said.len()));
-        l.push(
-            "The user said this in the conversation (the distill noted it, with the date). It \
-             applies now, even when unsigned: the signature is for the charter, not for believing \
-             the user. Each line is what is in force; a line that says \"supersedes …, which no \
-             longer applies\" is the old value: do not present it as current. A [user rule, in \
-             force] applies as stated; if it contradicts a signed decision in force, the decision \
-             wins and you raise it with `kontext ask`. The [proposal] items (scope, architecture) \
-             are still proposals: an owner turns them into decisions with `kontext accept <id>`."
-                .into(),
-        );
+        let mut s = vec![
+            format!("## What the user said ({})", said.len()),
+            USER_SAID_HINT.into(),
+        ];
         let from = said.len().saturating_sub(lv.user_cap.unwrap_or(usize::MAX));
         if from > 0 {
-            l.push(format!(
+            s.push(format!(
                 "- … {} older, see `kontext resume --as {} --json`",
                 from, o.role
             ));
         }
-        l.extend(said[from..].iter().map(|e| user_line(st, e)));
+        s.extend(said[from..].iter().map(|e| user_line(st, e)));
+        section(&mut l, s);
     }
-    // What is already above is not repeated in "What's new".
-    let above: std::collections::BTreeSet<&str> = said.iter().map(|e| e.id.as_str()).collect();
 
     let more = format!("see `kontext resume --as {} --json`", o.role);
     let qs = questions_for(st, &o.role);
-    l.push(String::new());
-    l.push(format!("## Questions for {} ({})", o.role, qs.len()));
-    if qs.is_empty() {
-        l.push("- (none)".into());
-    }
+    let mut s = vec![format!("## Questions for {} ({})", o.role, qs.len())];
     let items = qs
         .iter()
         .map(|q| {
@@ -926,18 +908,15 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
             )
         })
         .collect();
-    capped(&mut l, items, lv.list_cap, &more);
+    capped(&mut s, items, lv.list_cap, &more);
+    section(&mut l, s);
 
     let ps: Vec<&Entry> = st
         .pending_proposals()
         .into_iter()
         .filter(|p| !from_user(p))
         .collect();
-    l.push(String::new());
-    l.push(format!("## Pending proposals ({})", ps.len()));
-    if ps.is_empty() {
-        l.push("- (none)".into());
-    }
+    let mut s = vec![format!("## Pending proposals ({})", ps.len())];
     let items = ps
         .iter()
         .map(|p| {
@@ -955,15 +934,12 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
             )
         })
         .collect();
-    capped(&mut l, items, lv.list_cap, &more);
+    capped(&mut s, items, lv.list_cap, &more);
+    section(&mut l, s);
 
     let facts = facts_for(st, pm);
-    l.push(String::new());
-    l.push(format!("## Recent facts ({})", facts.len()));
-    if facts.is_empty() {
-        l.push("- (none)".into());
-    }
-    let shown: Vec<String> = facts
+    let mut s = vec![format!("## Recent facts ({})", facts.len())];
+    let items = facts
         .iter()
         .rev()
         .map(|f| {
@@ -977,11 +953,12 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
         })
         .collect();
     capped(
-        &mut l,
-        shown,
+        &mut s,
+        items,
         Some(lv.facts.unwrap_or(FACTS_N)),
         "see `kontext recall <topic>`",
     );
+    section(&mut l, s);
 
     let journal: Vec<&Entry> = st
         .journal()
@@ -989,15 +966,11 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
         .filter(|j| !pm || !crate::board::task_level(j))
         .collect();
     let from = journal.len().saturating_sub(lv.journal);
-    l.push(String::new());
-    l.push(format!(
+    let mut s = vec![format!(
         "## Journal (last {} of {})",
         journal.len() - from,
         journal.len()
-    ));
-    if journal.len() == from {
-        l.push("- (nothing)".into());
-    }
+    )];
     for j in &journal[from..] {
         let task = field(j, "task")
             .map(|t| format!(" [task {t}]"))
@@ -1005,72 +978,82 @@ fn build_resume(st: &State, new: &[Entry], o: &ResumeOpts, lv: Level) -> String 
         let next = field(j, "next")
             .map(|n| format!(" → next: {}", one_line(n, 100)))
             .unwrap_or_default();
-        l.push(format!(
+        s.push(format!(
             "- {} {}{task} {}{next}",
             when(&j.hlc),
             j.actor.short(),
             one_line(&j.title, 160)
         ));
     }
+    section(&mut l, s);
 
-    // The pm does not see facts, nor the ones that went stale (each coordinator sees them).
+    // Facts that went stale are the coordinator's; the others find them in
+    // `standup`.
     let alerts: Vec<&crate::state::Alert> = st
         .alerts
         .iter()
-        .filter(|a| !pm || !matches!(a, crate::state::Alert::FactStale { .. }))
+        .filter(|a| o.role == "coordinator" || !matches!(a, crate::state::Alert::FactStale { .. }))
         .collect();
-    if !alerts.is_empty() {
-        l.push(String::new());
-        l.push(format!("## Alerts ({})", alerts.len()));
-        let items = alerts.iter().map(|a| format!("- {a}")).collect();
-        capped(&mut l, items, lv.list_cap, "see `kontext standup`");
-    }
+    let mut s = vec![format!("## Alerts ({})", alerts.len())];
+    let items = alerts.iter().map(|a| format!("- {a}")).collect();
+    capped(&mut s, items, lv.list_cap, "see `kontext standup`");
+    section(&mut l, s);
 
-    l.push(String::new());
-    l.push(format!(
-        "## What's new since your last time ({})",
-        new.len()
-    ));
-    if new.is_empty() {
-        l.push("- (nothing)".into());
-    }
-    let (hidden, shown): (Vec<&Entry>, Vec<&Entry>) =
-        new.iter().partition(|e| pm && crate::board::task_level(e));
-    let current = |e: &&Entry| {
-        !lv.new_current_only
-            || !matches!(
-                st.status_of(&e.id),
-                Some(Status::Superseded | Status::Ignored | Status::Rejected)
-            )
-    };
-    let shown: Vec<&Entry> = shown
-        .into_iter()
-        .filter(current)
-        .filter(|e| !above.contains(e.id.as_str()))
-        .collect();
-    let items = shown.iter().map(|e| new_line(st, e)).collect();
-    capped(
-        &mut l,
-        items,
-        Some(lv.new_cap.unwrap_or(NEW_N)),
-        "see `kontext standup --peek`",
-    );
-    if !hidden.is_empty() {
-        l.push(format!(
-            "- … and {} from the epics' work (tasks, task journal, facts): each coordinator sees them with `kontext brief <epic>`",
-            plural(hidden.len(), "entry", "entries")
-        ));
+    if o.has_cursor {
+        let mut s = vec![format!(
+            "## What's new since your last time ({})",
+            new.len()
+        )];
+        let (hidden, shown): (Vec<&Entry>, Vec<&Entry>) =
+            new.iter().partition(|e| pm && crate::board::task_level(e));
+        let current = |e: &&Entry| {
+            !lv.new_current_only
+                || !matches!(
+                    st.status_of(&e.id),
+                    Some(Status::Superseded | Status::Ignored | Status::Rejected)
+                )
+        };
+        // What the user said is already above.
+        let items = shown
+            .into_iter()
+            .filter(current)
+            .filter(|e| !said.iter().any(|x| x.id == e.id))
+            .map(|e| new_line(st, e))
+            .collect();
+        capped(
+            &mut s,
+            items,
+            Some(lv.new_cap.unwrap_or(NEW_N)),
+            "see `kontext standup --peek`",
+        );
+        if !hidden.is_empty() {
+            s.push(format!(
+                "- … and {} from the epics' work (tasks, task journal, facts): each coordinator sees them with `kontext brief <epic>`",
+                plural(hidden.len(), "entry", "entries")
+            ));
+        }
+        section(&mut l, s);
     }
     l.join("\n") + "\n"
 }
 
+/// Adds a section (its title and its lines) after a blank line; one with
+/// nothing under its title is left out.
+fn section(l: &mut Vec<String>, lines: Vec<String>) {
+    if lines.len() > 1 {
+        l.push(String::new());
+        l.extend(lines);
+    }
+}
+
 /// `kontext resume --as <role>`, cut to the budget by priority (DESIGN §8):
 /// first the journal goes, then what was superseded and what is new, the facts,
-/// the reasons of the decisions, the lists of what is open and at the end the
-/// oldest of what the user said. If that is not enough, the list of decisions
-/// in force gets what is left: its newest titles, with a line that says how
-/// many older ones are not shown and how to search them. The charter and the
-/// goals are never cut; if it still does not fit, that is said at the end.
+/// the reasons of the decisions and the lists of what is open. What the user
+/// said gets all the room that is left, the newest first. Only if fewer than
+/// [`USER_MIN`] of those lines would fit is the list of decisions in force cut:
+/// its newest titles, with a line that says how many older ones are not shown
+/// and how to search them. The charter and the goals are never cut; if it still
+/// does not fit, that is said at the end.
 pub fn resume(st: &State, new: &[Entry], o: &ResumeOpts) -> String {
     let mut lv = Level {
         journal: JOURNAL_N,
@@ -1088,7 +1071,7 @@ pub fn resume(st: &State, new: &[Entry], o: &ResumeOpts) -> String {
         lv.journal -= 1;
         text = build_resume(st, new, o, lv);
     }
-    let steps: [fn(&mut Level); 9] = [
+    let steps: [fn(&mut Level); 7] = [
         |l| l.new_current_only = true,
         |l| l.new_cap = Some(10),
         |l| l.new_cap = Some(0),
@@ -1096,8 +1079,6 @@ pub fn resume(st: &State, new: &[Entry], o: &ResumeOpts) -> String {
         |l| l.facts = Some(0),
         |l| l.decision_detail = false,
         |l| l.list_cap = Some(LIST_CAP),
-        |l| l.user_cap = Some(15),
-        |l| l.user_cap = Some(5),
     ];
     for step in steps {
         if fits(&text) {
@@ -1109,8 +1090,18 @@ pub fn resume(st: &State, new: &[Entry], o: &ResumeOpts) -> String {
     if fits(&text) {
         return text;
     }
+    let said = user_said(st).len();
+    let least = said.min(USER_MIN);
+    let found = largest_fitting(said - least, o.max_chars, |n| {
+        lv.user_cap = Some(least + n);
+        build_resume(st, new, o, lv)
+    });
+    if let Some(t) = found {
+        return t;
+    }
     // A long ledger of decisions: the rest keeps its room, the decisions get
     // what is left. The count by tag goes first, if it fits.
+    lv.user_cap = Some(least);
     let total = st.law().len();
     for by_tag in [true, false] {
         let found = largest_fitting(total, o.max_chars, |shown| {
@@ -1121,12 +1112,26 @@ pub fn resume(st: &State, new: &[Entry], o: &ResumeOpts) -> String {
             return t;
         }
     }
-    // Not even the rest fits: the shorter of all the titles and none.
-    lv.decisions = Some(DecisionCut {
+    // Very little room: the user's lines that fit, with every title or none.
+    let no_titles = DecisionCut {
         shown: 0,
         by_tag: false,
-    });
+    };
+    for decisions in [None, Some(no_titles)] {
+        lv.decisions = decisions;
+        let found = largest_fitting(least, o.max_chars, |n| {
+            lv.user_cap = Some(n);
+            build_resume(st, new, o, lv)
+        });
+        if let Some(t) = found {
+            return t;
+        }
+    }
+    // Not even the rest fits: the shorter of all the titles and none.
+    lv.user_cap = Some(0);
     let none = build_resume(st, new, o, lv);
+    lv.decisions = None;
+    text = build_resume(st, new, o, lv);
     let without = if none.chars().count() < text.chars().count() {
         text = none;
         " even without the titles of the decisions in force"
@@ -1779,6 +1784,7 @@ mod tests {
             entries: 0,
             writer: None,
             distill: false,
+            has_cursor: true,
         }
     }
 
@@ -1829,8 +1835,8 @@ mod tests {
     const SMALL_HEAD: &str = "# Context of demo for pm (kontext resume)
 Generated now. Ledger: 0 entries, chain OK.
 
-The conversation is disposable: what is not in kontext is lost. Agents propose (`kontext propose`), they do not decide. What the user said applies even when unsigned; what was superseded no longer applies. Details of any id: `kontext show <id>`.
-Invoke kontext as a standalone command that starts with `kontext`: no `VAR=…` or `export` in front, no `cd … &&`, no pipes (`| head`, `| sed`) or `( … )`; that way a `Bash(kontext:*)` permission covers it and it does not wait for approval. Your identity goes in the arguments: `kontext --actor agent:<your-name> --role <role> log …`.
+The conversation is disposable: what is not in kontext is lost. Propose with `kontext propose`, log progress with `kontext log`. Agents do not decide. Any id: `kontext show <id>`.
+Run `kontext` bare, or `Bash(kontext:*)` does not cover it: no variables in front, no `cd … &&`, no pipes. Identity as arguments: `kontext --actor agent:<name> --role <role> …`.
 
 ## Charter
 A-000001 [signed] Invoices for small shops
@@ -1847,9 +1853,6 @@ A-000001 [signed] Invoices for small shops
 - D-000002 Invoice rule number 2 (why: because the accountant asked for it)
 ### invoices
 - D-000001 Invoice rule number 1 (why: because the accountant asked for it)
-
-## Epics (0)
-- (none)
 
 ## Questions for pm (1)
 - Q-000001 Which tax rate applies? (from agent:coder)
@@ -1885,9 +1888,6 @@ A-000001 [signed] Invoices for small shops
     const SMALL_CUT: &str = "- **billing**: D-000000 Invoice rule number 0; D-000002 Invoice rule number 2
 - **invoices**: D-000001 Invoice rule number 1
 
-## Epics (0)
-- (none)
-
 ## Questions for pm (1)
 - Q-000001 Which tax rate applies? (from agent:coder)
 
@@ -1897,18 +1897,14 @@ A-000001 [signed] Invoices for small shops
 ## Recent facts (1)
 - … 1 more, see `kontext recall <topic>`
 
-## Journal (last 0 of 4)
-- (nothing)
-
 ## What's new since your last time (13)
 - … 12 more, see `kontext standup --peek`
 - … and 1 entry from the epics' work (tasks, task journal, facts): each coordinator sees them with `kontext brief <epic>`
 ";
 
-    /// What fits with the existing ladder comes out exactly as before the cut
-    /// of the decisions list existed (texts taken from that version).
+    /// The whole text, uncut and cut: no section comes out empty.
     #[test]
-    fn small_ledger_output_is_unchanged() {
+    fn small_ledger_output() {
         let v = small_ledger();
         let st = State::build_at(v.clone(), &Policy::new(&["omar"]), 0);
         assert_eq!(
@@ -1916,7 +1912,7 @@ A-000001 [signed] Invoices for small shops
             format!("{SMALL_HEAD}{SMALL_FULL}")
         );
         assert_eq!(
-            resume(&st, &v, &opts(1500)),
+            resume(&st, &v, &opts(1300)),
             format!("{SMALL_HEAD}{SMALL_CUT}")
         );
     }
@@ -2019,14 +2015,14 @@ A-000001 [signed] Invoices for small shops
         assert_eq!(js["decisions"].as_array().unwrap().len(), law);
 
         // Not even the rest fits: no titles, and the closing note says so.
-        let tiny = resume(&st, &v, &opts(1500));
+        let tiny = resume(&st, &v, &opts(1000));
         assert!(
             tiny.contains("- … 322 older decisions in force not shown."),
             "{tiny}"
         );
         assert!(
             tiny.ends_with(
-                "(kontext: this is over 1500 characters even without the titles of the decisions in force; the charter and the goals are never cut)\n"
+                "(kontext: this is over 1000 characters even without the titles of the decisions in force; the charter and the goals are never cut)\n"
             ),
             "{tiny}"
         );
@@ -2081,7 +2077,7 @@ A-000001 [signed] Invoices for small shops
                 "missing {i}:\n{small}"
             );
         }
-        assert!(small.contains("## Journal (last 0 of 40)"), "{small}");
+        assert!(!small.contains("## Journal"), "{small}");
         assert!(
             small.contains("more, see `kontext standup --peek`"),
             "{small}"
@@ -2107,14 +2103,6 @@ A-000001 [signed] Invoices for small shops
             out.contains("- P-a00002 (2026-11-03 10:00) [proposal] Switch databases"),
             "{out}"
         );
-        assert!(
-            out.contains("applies as stated") && out.contains("`kontext ask`"),
-            "{out}"
-        );
-        assert!(
-            out.contains("It applies now, even when unsigned: the signature is for the charter"),
-            "{out}"
-        );
         // The agent's one stays in pending proposals, not as a rule.
         let pending = &out[out.find("## Pending proposals").unwrap()..];
         assert!(
@@ -2123,13 +2111,14 @@ A-000001 [signed] Invoices for small shops
         );
 
         // And with less, the oldest of the user's is summed up in one line.
-        let tiny = resume(&st, &new, &opts(1200));
+        let tiny = resume(&st, &new, &opts(1600));
+        assert!(tiny.chars().count() <= 1600, "{tiny}");
         assert!(tiny.contains("A decision in force"));
         assert!(
             tiny.contains("older, see `kontext resume --as pm --json`"),
             "{tiny}"
         );
-        assert!(tiny.contains("User fact number 11"), "{tiny}");
+        assert!(tiny.contains("- F-900000 "), "{tiny}");
     }
 
     /// The memory-long benchmark case: the user gave one rate and then another
@@ -2174,7 +2163,7 @@ A-000001 [signed] Invoices for small shops
             newsec.contains("P-b00001 proposal [superseded by P-b00002, no longer applies]"),
             "{newsec}"
         );
-        assert!(out.contains("## Pending proposals (0)"), "{out}");
+        assert!(!out.contains("## Pending proposals"), "{out}");
 
         let show_new = show(&st, "P-b00002");
         assert!(
@@ -2196,5 +2185,106 @@ A-000001 [signed] Invoices for small shops
             up.contains("user rule (already in force; still needs signing for the charter)"),
             "{up}"
         );
+    }
+
+    /// A section with nothing in it is left out, "No charter" is only for the
+    /// pm, and a reader without a cursor gets no "What's new".
+    #[test]
+    fn nothing_empty_and_nothing_new_for_a_new_reader() {
+        let st = State::build_at(vec![], &Policy::new(&["omar"]), 0);
+        let mut o = opts(9000);
+        let pm = resume(&st, &[], &o);
+        assert_eq!(pm.matches("\n## ").count(), 1, "{pm}");
+        assert!(pm.contains("## Charter\nNo charter. Create one"), "{pm}");
+        o.role = "implementer".into();
+        let other = resume(&st, &[], &o);
+        assert!(!other.contains("## "), "{other}");
+
+        let v = small_ledger();
+        let st = State::build_at(v.clone(), &Policy::new(&["omar"]), 0);
+        o.role = "pm".into();
+        for max in [9000, 1300] {
+            o.max_chars = max;
+            o.has_cursor = true;
+            assert!(resume(&st, &v, &o).contains("## What's new"));
+            assert!(!resume(&st, &[], &o).contains("## What's new"));
+            o.has_cursor = false;
+            let new_reader = resume(&st, &v, &o);
+            assert!(!new_reader.contains("## What's new"), "{new_reader}");
+            assert!(!new_reader.contains("(none)") && !new_reader.contains("(nothing)"));
+        }
+    }
+
+    /// `n` things the user said, a third of them rules.
+    fn many_said(n: usize) -> Vec<Entry> {
+        (0..n)
+            .map(|i| {
+                let title = format!("User note {i}: the receipt shows the total before the tax");
+                let kind = if i % 3 == 0 { "proposal" } else { "fact" };
+                let mut x = said(e(&format!("F-5{i:05}"), 100 + i, kind, &title));
+                x.fields.insert("user_rule".into(), json!(true));
+                x
+            })
+            .collect()
+    }
+
+    /// Each rule of the standing text came from a measured failure: none is
+    /// lost, whatever else is cut.
+    #[test]
+    fn every_standing_rule_is_there() {
+        let mut v = large_ledger();
+        v.extend(many_said(150));
+        let st = State::build_at(v.clone(), &Policy::new(&["omar"]), 0);
+        let mut o = opts(9000);
+        o.distill = true;
+        let out = resume(&st, &v, &o);
+        for rule in [
+            "In force even unsigned",
+            "what a line supersedes no longer applies",
+            "A signed decision wins over a user rule: raise the clash with `kontext ask`",
+            "A [proposal] still needs an owner",
+            "do not repeat it with `kontext propose` or `kontext log`",
+            "Agents do not decide",
+            "Run `kontext` bare, or `Bash(kontext:*)` does not cover it",
+            "no variables in front, no `cd … &&`, no pipes",
+            "Identity as arguments: `kontext --actor agent:<name> --role <role> …`",
+        ] {
+            assert!(out.contains(rule), "missing {rule:?}:\n{out}");
+        }
+        o.writer = Some("agent:impl-1".into());
+        assert!(resume(&st, &v, &o).contains("You write as agent:impl-1."));
+    }
+
+    /// In a long ledger the user's newest lines take all the room that is
+    /// left; the decisions are cut only to keep `USER_MIN` of them.
+    #[test]
+    fn what_the_user_said_fills_the_room_that_is_left() {
+        let shown = |t: &str| t.matches("User note ").count();
+        let mut v = small_ledger();
+        v.extend(many_said(150));
+        let st = State::build_at(v.clone(), &Policy::new(&["omar"]), 0);
+        for max in [4000, 9000] {
+            let out = resume(&st, &v, &opts(max));
+            let used = out.chars().count();
+            assert!(used <= max, "{used} > {max}");
+            // No room for one more line (a rule's, the longest).
+            let line = out.lines().find(|l| l.contains("User note 147:")).unwrap();
+            assert!(used + line.chars().count() + 1 > max, "{used}");
+            assert!(out.contains(&format!("- … {} older", 150 - shown(&out))));
+            assert!(out.contains("D-000000 Invoice rule number 0"), "{out}");
+        }
+        assert!(shown(&resume(&st, &v, &opts(9000))) > 50);
+
+        // With more decisions than fit, both are cut and it stays in budget.
+        v.extend(large_ledger());
+        let st = State::build_at(v.clone(), &Policy::new(&["omar"]), 0);
+        let out = resume(&st, &v, &opts(9000));
+        assert!(out.chars().count() <= 9000);
+        assert_eq!(shown(&out), USER_MIN, "{out}");
+        assert!(out.contains("older decisions in force not shown"), "{out}");
+        // With almost no room, fewer than that rather than over the budget.
+        let tiny = resume(&st, &v, &opts(2600));
+        assert!(tiny.chars().count() <= 2600, "{tiny}");
+        assert!((1..USER_MIN).contains(&shown(&tiny)), "{tiny}");
     }
 }

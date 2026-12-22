@@ -116,9 +116,6 @@ pub fn epic_line(st: &State, epic: &Entry) -> String {
 pub fn epic_lines(st: &State) -> Vec<String> {
     let epics = st.epics();
     let mut l = vec![format!("## Epics ({})", epics.len())];
-    if epics.is_empty() {
-        l.push("- (none)".into());
-    }
     for e in epics {
         l.push(format!("- {} {}", e.id, epic_line(st, e)));
     }
@@ -1039,7 +1036,7 @@ fn build_next(st: &State, task: &str, o: &NextOpts, lv: NextLevel) -> String {
             .unwrap_or_else(|| o.actor.clone())
     ));
     l.push(format!(
-        "- Progress: `kontext log \"…\" --task {task}`. Renew your claim: with no journal entry or close within {lease}, it expires and the task goes back to ready."
+        "- Progress: `kontext log \"…\" --task {task}`. It renews your claim: with no journal entry or close within {lease}, it expires and the task goes back to ready. If you can't finish: `kontext release {task} --why \"…\"`."
     ));
     // The reader `kontext ask --task` picks (the same function routes it).
     let reader = match tasks::task_reader(st, task) {
@@ -1048,14 +1045,20 @@ fn build_next(st: &State, task: &str, o: &NextOpts, lv: NextLevel) -> String {
         None => format!("epic:{name}"),
     };
     l.push(format!(
-        "- Questions: if the charter or a decision answers it, keep going. If not, `kontext ask \"…\" --task {task}` (it goes to {reader}) and move on with what you can."
+        "- Questions: if the charter or a decision answers it, keep going. If not, `kontext ask \"…\" --task {task}` (it goes to {reader}) and move on with what you can; `kontext show <Q>` has the answer. Never ask the user."
     ));
-    l.push("- Don't decide: if something should change, `kontext propose`.".into());
     l.push(format!(
-        "- Close: `kontext done {task} --run \"<command that tests the acceptance>\" --since {mark}`. Without evidence it doesn't close."
+        "- Don't decide: if something should change, or the task clashes with a decision, `kontext propose`. A finding others need: `kontext fact \"…\" --path <file> --epic {name}`."
+    ));
+    l.push(format!(
+        "- Close: `kontext done {task} --run \"<command that tests the acceptance>\" --since {mark}`. Without evidence it doesn't close. With an interface, add `--evidence screenshot.png --screen <screen>`."
     ));
     l.push(
         "- If `done` rejects it for stale context (exit code 3), read what it lists (`kontext show <id>`), adjust, and retry with the new mark it gives you."
+            .into(),
+    );
+    l.push(
+        "- Hand back about five lines: what you did, the ids and what you need. The detail goes in kontext."
             .into(),
     );
     l.join("\n") + "\n"

@@ -123,7 +123,7 @@ kontext verify
 | `kontext answer <Q-id> <text>` | Answers a question |
 | `kontext log <text> [--next <text>] [--task <id>] [--tags a,b]` | Journal entry |
 | `kontext standup [--peek] [--as <reader>]` | What happened since your last visit and what is waiting for your answer. Advances your cursor (with `--peek`, it doesn't) |
-| `kontext resume --as <role> [--max-chars N] [--peek]` | The context for a role (`pm`, `owner`…): charter, goals, decisions in force, what the user said (the distill notes it, with a date), questions, proposals, facts, journal and what's new, trimmed to the budget by priority (the list of decisions last: then it shows the newest and how many are not shown). Advances the role's cursor |
+| `kontext resume --as <role> [--max-chars N] [--peek]` | The context for a role (`pm`, `owner`…): charter, goals, decisions in force, what the user said (the distill notes it, with a date), questions, proposals, facts, journal and what's new, trimmed to the budget by priority: what the user said gets the room that is left, and the list of decisions is cut last (then it shows the newest and how many are not shown). Empty sections are left out. Advances the role's cursor |
 | `kontext show <id>` | A full entry with its history. Accepts prefixes (`D-7f3`) |
 | `kontext recall <words> [--limit N] [--since YYYY-MM-DD]` | Searches the ledger and Claude Code's transcripts |
 | `kontext hook session-start` | Called by Claude Code when a session starts. Never fails and doesn't advance cursors |
@@ -178,8 +178,8 @@ kontext show D-f99
 
 `kontext install` adds to `.claude/settings.json` a `SessionStart` hook (`startup|resume|clear|compact`) that runs `<kontext path> hook session-start`, and the `Bash(kontext:*)` permission in `permissions.allow`. With `--local` they go in `.claude/settings.local.json` instead, which is the place for them in a public repo (the hook holds an absolute path of your machine) and when sessions run in linked git worktrees (next section). kontext's entries live in one of the two files: `--local` removes kontext's own entries from `settings.json` (nothing else in it), and a later `kontext install` without the flag keeps them in `settings.local.json` and says so. The role comes from `KONTEXT_ROLE`, then from `default_role` in `.kontext.toml`, then, in a linked worktree without a `.kontext.toml` of its own, from `worktree_role` (or `default_role`) in the repo's (the main checkout's, or a tracked one), and if none is set, `pm`. What it puts in depends on `[context]` in `project.toml` (the role, then `default`, then `inject`; `kontext init` sets `inject` for everyone):
 
-- `inject`: the `resume` for the role, trimmed to 9,000 characters (never more than 9,900). With many decisions in force, it lists the newest and says how many more there are and how to search them.
-- `pointer`: two lines with how many new items and questions there are and what to run.
+- `inject`: the `resume` for the role, trimmed to 9,000 characters (never more than 9,900), without "What's new" until that role has run `kontext resume` once. With many decisions in force, it lists the newest and says how many more there are and how to search them.
+- `pointer`: three lines with how many questions (and, once the role has a cursor, new items) there are and what to run.
 - `off`: nothing; the skill remains.
 
 Hook errors are logged to `<kontext-home>/.kontext/hooks.log`; the hook always exits with 0.
@@ -276,7 +276,9 @@ An epic can have **features** (`U-…`): what you would see working ("Refunds"),
 
 ### Agent files
 
-`kontext install` also writes `.claude/agents/kontext-coordinator.md`, `kontext-implementer.md`, `kontext-tester.md` and `kontext-scout.md`. They don't set a model: whoever launches them chooses one. It also writes `kontext-pm-reader.md`, the reader of the PM's memory (below, "The PM's memory of your ideas"), the one that sets its model: `haiku`, and `kontext-plan-checker.md`, which checks a plan before you sign it and sets `opus` (below, "Planning in one chat, running in another"). One left as an older kontext version wrote it is replaced. If one was changed by hand (its content matches no kontext version), it is kept and you are warned; `kontext install --force` replaces it. The skills in `.claude/skills/` are treated the same way. `kontext doctor` says which is which.
+`kontext install` also writes `.claude/agents/kontext-coordinator.md`, which runs an epic with the model whoever launches it chooses; `kontext-pm-reader.md`, the reader of the PM's memory (below, "The PM's memory of your ideas"), which sets its model, `haiku`; and `kontext-plan-checker.md`, which checks a plan before you sign it and sets `opus` (below, "Planning in one chat, running in another"). One left as an older kontext version wrote it is replaced. If one was changed by hand (its content matches no kontext version), it is kept and you are warned; `kontext install --force` replaces it. The skills in `.claude/skills/` are treated the same way. `kontext doctor` says which is which.
+
+A worker needs no agent file: it is any agent whose brief is the output of `kontext next`. `kontext install` removes the retired `kontext-implementer.md`, `kontext-tester.md` and `kontext-scout.md` that earlier versions wrote, and keeps, with a note, a copy you changed by hand.
 
 ### Planning in one chat, running in another
 
@@ -300,7 +302,7 @@ kontext task add "Payment screen" --epic payments --acceptance "pnpm e2e passes"
 kontext brief payments
 
 # The coordinator hands out the work: it claims each task on behalf of its implementer and pastes
-# the output (with the assignment mark) into the brief of a kontext-implementer.
+# the output (with the assignment mark) as the brief of any agent: that is an implementer.
 kontext --actor agent:impl-1 --role implementer next --epic payments --claim
 kontext --actor agent:impl-2 --role implementer next --epic payments --claim
 
@@ -320,7 +322,7 @@ kontext standup             # what's closed, with its evidence
 
 ## Orchestrating several agents
 
-kontext doesn't decide what runs: the skill `kontext-orchestrate` (installed by `kontext install`, next to the `kontext` one) tells the agent how much structure to set up and how to do it with what its harness has. It is triggered by big tasks, projects from scratch, or "this is a lot of work". It measures the size (S–M, L, XL, XXL) with fixed criteria, sets up PM → one coordinator per epic → scouts, implementers and testers, shows you the structure and the cost (model per level and how many agents), and waits for your yes before launching anything XL or XXL. On a greenfield project it goes in waves, with a `standup` with you at each boundary. The details are in [DESIGN.md §12.1](./DESIGN.md).
+kontext doesn't decide what runs: the skill `kontext-orchestrate` (installed by `kontext install`, next to the `kontext` one) tells the agent the goal, the limits and the exact steps to get a plan signed, and leaves the way to it. It is triggered by projects from scratch, work across several epics, or "this is a lot of work". One agent does the work unless there is a named reason for more. Before several start, it shows you the plan and its cost and waits for your yes. The work goes in waves, and at each boundary it shows you where things stand and waits for your go. The details are in [DESIGN.md §12.1](./DESIGN.md).
 
 | Command | What it does |
 |---|---|
@@ -355,7 +357,7 @@ kontext epic add "Base" --goal G-81c --name base --after integration --after gho
 kontext plan        # exits with 1: base is left with no wave, and Problems says it goes after 'ghost', which doesn't exist
 ```
 
-The agent files follow the wave protocol: the coordinator doesn't talk to the user (it escalates with `kontext ask --to pm`), it closes the epic once all its tasks are closed with evidence, and it tells the pm with a `kontext log` and its report; implementers and testers only ask their coordinator.
+The coordinator's file follows the wave protocol: the coordinator doesn't talk to the user (it escalates with `kontext ask --to pm`), it closes the epic once all its tasks are closed with evidence, and it tells the pm with a `kontext log` and its report; workers only ask their coordinator.
 
 ### One epic, one sandbox: `kontext dispatch`
 
@@ -626,7 +628,7 @@ examples/report.sh /tmp/kontext-report     # a sample project with pending items
 | `kontext ideas [--json] [--mark-audited --from <file>]` | Your ideas from `.pm/items.md` (skill `kontext-pm`) grouped by state: no destination, waiting for you, pending, in progress, decided, done and discarded. The state comes from the ledger through the ids in the `where` column (also the old v0 ids such as `D-0030`): an open question or pending proposal waits for you, and tasks and epics count by their tasks (an epic with features is done only when `kontext plan` closes it), a feature by its own state (a superseded one by its replacement); otherwise the table's state stands. "Not placed: N" lists the ideas whose `where` cites no feature, task or decision that counts (a superseded one counts if its replacement does; one that does not count, or was rejected, does not place it) and that you did not discard, with what they do cite ("Payments, no feature"); "N of your messages not audited since <date>" counts the dump entries the last audit did not cover. `--mark-audited --from <file>` (`-`: stdin) takes the `kontext-pm-reader`'s JSON reply to the Audit task, which the PM saves after the reader runs, and checks it before it marks anything: it is the reader's format (`read`, `ideas`, `missing`), each message in `read` is a `## <date> <HH:MM>` heading of a dump, and each quote is in its cited file within two lines of the cited line (whitespace and line breaks count as one space; the rest must match exactly). It then marks, in `.pm/audited.json` of the project's `.pm/` (the one `handoff` reads), the messages the reader read, in order per dump; a listed message after one it did not list stays unaudited. Without `--from`, on any failed check, or when the result covers no message not yet audited, it is refused with exit 2, says why and where, and marks nothing. It cannot prove a reader ran; it stops a bare command and catches a made-up or stale result. Each with the date you said it, where it went and its evidence; a table without a `where` column says so (every idea then shows as no destination). The report shows the same as "Your ideas" |
 | `kontext log --status "<2 or 3 sentences>"` | The "where we are" paragraph that the report takes (the latest one counts) |
 | `kontext done … --evidence screenshot.png [--screen <screen>]` | A screenshot as evidence (PNG, JPG or WebP, 2 MB at most: `[media] max_size`). It is saved in `media/<sha256>.<ext>` of the kontext-home, travels with `kontext sync`, and `kontext verify` checks its hash. The same screen in two closes gives the before and after |
-| `kontext decide\|propose … --attach <file> [--screen <screen>]` | An attachment (image or `.html`): the approved mockup from phase 0, as a reference |
+| `kontext decide\|propose … --attach <file> [--screen <screen>]` | An attachment (image or `.html`): the approved mockup, as a reference |
 | `kontext ask … [--blocking] [--epic <x>] [--no-merge]` | If an identical open question already exists (same recipient, same epic, similar text), it is added to that one instead of repeated. If the human has `[inbox] max_pending` pending items (5), an agent's question is marked not urgent unless `--blocking` |
 
 - **Nothing is closed by viewing it.** A pending item leaves the inbox when its cause is resolved in the ledger or when you dismiss or confirm it. Neither `kontext inbox` (nor `--everyone`), nor `standup`, the report or the hook moves anything.

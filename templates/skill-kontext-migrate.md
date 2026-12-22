@@ -1,6 +1,6 @@
 ---
 name: kontext-migrate
-description: Installs or configures kontext in a project and migrates the memory that already exists into it. Use it when the user asks to install, configure, or start using kontext; to migrate the project's memory to kontext; to move from ctx.py or from the rules and decisions in CLAUDE.md, AGENTS.md, or Claude Code's automatic memory to kontext. It works even if kontext is not installed yet.
+description: Installs or configures kontext in a project and moves its existing memory into it (ctx.py, CLAUDE.md, AGENTS.md, Claude Code's automatic memory). Use it when the user asks to install, set up, start using or migrate to kontext, even if it is not installed.
 ---
 
 # Installing kontext and migrating the project's memory

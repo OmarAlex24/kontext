@@ -85,7 +85,7 @@ fn inject_pointer_and_off() {
     let text = context(&hook(&p, &[("KONTEXT_ROLE", "implementer")], INPUT));
     assert!(text.lines().count() <= 3, "{text}");
     assert!(
-        text.contains("there are 3 updates and 0 questions for you (implementer)"),
+        text.contains("Project demo in kontext: 0 questions for you (implementer)"),
         "{text}"
     );
     assert!(text.contains("`kontext resume --as implementer`"), "{text}");
@@ -100,7 +100,7 @@ fn inject_pointer_and_off() {
     );
     // How to invoke kontext so `Bash(kontext:*)` covers it, and who writes.
     assert!(text.contains("`Bash(kontext:*)`"), "{text}");
-    assert!(text.contains("no `VAR=…` or `export` in front"), "{text}");
+    assert!(text.contains("no variables in front"), "{text}");
     assert!(text.contains("You write as human:omar"), "{text}");
     let text = context(&hook(
         &p,
@@ -121,7 +121,7 @@ fn inject_pointer_and_off() {
         INPUT,
     ));
     assert!(
-        text.contains("`kontext --actor agent:<your-name> --role <role> log …`"),
+        text.contains("`kontext --actor agent:<name> --role <role> …`"),
         "{text}"
     );
     let text = context(&hook(&p, &[("KONTEXT_ROLE", "pm")], INPUT));
@@ -275,10 +275,8 @@ fn a_large_ledger_of_decisions_is_cut_by_the_view_not_the_hook() {
     }
     let alerts = section(&text, "## Alerts (1)");
     assert!(alerts.contains(&format!("conflict: {old}")), "{text}");
-    assert!(
-        text.contains("## What's new since your last time ("),
-        "{text}"
-    );
+    // The pm has no cursor yet: everything would be new.
+    assert!(!text.contains("## What's new"), "{text}");
     // The newest decisions, and how many are not shown.
     let ds = section(&text, &format!("## Decisions in force ({law})"));
     let shown = decision_ids(ds);
@@ -292,11 +290,6 @@ fn a_large_ledger_of_decisions_is_cut_by_the_view_not_the_hook() {
     );
     assert!(ds.contains("Export invoices as JSON"), "{ds}");
     assert!(!ds.contains("Invoice rule 0:"), "{ds}");
-    // The last line is whole.
-    assert!(
-        text.ends_with("more, see `kontext standup --peek`\n"),
-        "{text}"
-    );
 
     // `resume --json` still lists every decision in force.
     let v: Value =
@@ -584,12 +577,9 @@ fn with_distill_the_agent_does_not_repeat_what_it_saves() {
     let text = context(&hook(&p, &on, INPUT));
     assert!(
         text.contains(
-            "The kontext distill already saves on its own, when this session closes or compacts"
+            "The distill saves what the user says and the progress: do not repeat it with \
+             `kontext propose` or `kontext log`"
         ),
-        "{text}"
-    );
-    assert!(
-        text.contains("do not run `kontext propose` or `kontext log` to repeat that"),
         "{text}"
     );
     assert!(text.contains("`kontext ask`"), "{text}");
@@ -601,7 +591,7 @@ fn with_distill_the_agent_does_not_repeat_what_it_saves() {
     let text = context(&hook(&p, &ptr, INPUT));
     assert!(text.lines().count() <= 3, "{text}");
     assert!(
-        text.contains("do not run `kontext propose` or `kontext log`"),
+        text.contains("do not repeat it with `kontext propose` or `kontext log`"),
         "{text}"
     );
     // With KONTEXT_DISTILL_DISABLE or `enabled = false`, as before.
@@ -611,7 +601,7 @@ fn with_distill_the_agent_does_not_repeat_what_it_saves() {
         INPUT,
     ));
     assert!(text.contains("The conversation is disposable"), "{text}");
-    assert!(!text.contains("The kontext distill"), "{text}");
+    assert!(!text.contains("The distill saves"), "{text}");
     let toml = p.home.join("project.toml");
     let t = fs::read_to_string(&toml).unwrap();
     fs::write(&toml, t.replace("enabled = true", "enabled = false")).unwrap();
